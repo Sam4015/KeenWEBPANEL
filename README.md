@@ -10,11 +10,11 @@
 
 1. Нужен VPS на Debian или Ubuntu с `systemd`, пользователем с `sudo` и открытыми входящими TCP-портами 80 и 443.
 2. Создайте DNS A-запись своего домена на IPv4 VPS. Для выдачи сертификата Let's Encrypt DNS уже должен разрешаться на этот сервер.
-3. Понадобятся `curl`, `tar` и `sudo` (на некоторых минимальных VPS установите первые два через пакетный менеджер).
+3. Нужен доступ `sudo`; команда сама установит `curl` и `tar`, если они ещё не стоят.
 4. Выполните одну команду из-под пользователя с `sudo`:
 
 ```sh
-tmp_dir="$(mktemp -d)" && curl -fsSL https://github.com/Sam4015/KeenWEBPANEL/archive/refs/heads/main.tar.gz -o "$tmp_dir/source.tar.gz" && mkdir "$tmp_dir/source" && tar -xzf "$tmp_dir/source.tar.gz" -C "$tmp_dir/source" --strip-components=1 && sudo bash "$tmp_dir/source/scripts/install.sh"
+sudo apt-get update && sudo apt-get install -y curl tar && tmp_dir="$(mktemp -d)" && curl -fsSL https://github.com/Sam4015/KeenWEBPANEL/archive/refs/heads/main.tar.gz -o "$tmp_dir/source.tar.gz" && mkdir "$tmp_dir/source" && tar -xzf "$tmp_dir/source.tar.gz" -C "$tmp_dir/source" --strip-components=1 && sudo bash "$tmp_dir/source/scripts/install.sh"
 ```
 
 Команда скачивает публичный архив по HTTPS; GitHub-аккаунт, SSH-ключ или токен не требуются. Установщик запросит домен, email Let's Encrypt и интерактивно создаст администратора (пароль вводится скрыто). После успешного запуска откройте `https://<ваш-домен>`. Скрипт устанавливает системные пакеты, Python-зависимости, Nginx и HTTPS-сертификат; создаёт отдельного системного пользователя, файл окружения с секретным ключом, базу данных, systemd-службу и таймеры диагностики.
