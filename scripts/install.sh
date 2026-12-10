@@ -158,6 +158,12 @@ done
 
 cp "$APP_DIR/deploy/keenetic-check-status.timer" /etc/systemd/system/
 cp "$APP_DIR/deploy/keenetic-check-panels.timer" /etc/systemd/system/
+install -d -o root -g root -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+cat > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx <<'EOF'
+#!/bin/sh
+systemctl reload nginx
+EOF
+chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
 systemctl daemon-reload
 run_as_app() {
     runuser -u "$SERVICE_USER" -- env \
