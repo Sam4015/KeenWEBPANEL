@@ -1,0 +1,119 @@
+{% extends "panel/base.html" %}
+{% block title %}Клиенты{% endblock %}
+{% block crumb %}Клиенты{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <div class="eyebrow">УДАЛЁННЫЙ ДОСТУП</div>
+    <h1>Клиенты</h1>
+    <p class="muted">Роутеры клиентов, их подключения и адреса панелей.</p>
+  </div>
+  <a class="primary button-link" href="{% url 'router_add' %}">＋ Добавить клиента</a>
+</section>
+
+{% if clients %}
+{% if firmware_updates %}
+<div class="firmware-update-notice" role="status">
+  <span class="firmware-notice-icon" aria-hidden="true">☁</span>
+  <span><strong>Доступно обновление KeeneticOS</strong><small>Обнаружено для подключений: {% for item in firmware_updates %}{{ item.router.name }}{% if item.connection.firmware_update_version %} · {{ item.connection.firmware_update_version }}{% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}</small></span>
+</div>
+{% endif %}
+<div class="clients-table-wrap" role="table" aria-label="Роутеры клиентов">
+  <div class="clients-table-head" role="row">
+    <div role="columnheader">Клиент</div>
+    <div role="columnheader">Модель</div>
+    <div role="columnheader">Версия ОС</div>
+    <div role="columnheader">Время работы</div>
+    <div role="columnheader">Панели</div>
+    <div role="columnheader">Действия</div>
+  </div>
+  <div class="clients-table-body">
+    {% for client in clients %}
+    <article class="client-row" role="row">
+      <div class="client-cell client-cell-identity" data-label="Клиент" role="cell">
+        <span class="client-row-avatar {{ client.status }}" aria-hidden="true"><svg viewBox="0 0 64 64" focusable="false"><path class="router-icon-antennas" d="M13 13v36M25 13v14m14-14v14m12-14v36"/><path class="router-icon-body" d="M16 27h32a5 5 0 0 1 5 5v13a5 5 0 0 1-5 5H16a5 5 0 0 1-5-5V32a5 5 0 0 1 5-5Z"/><path class="router-icon-lights" d="M20 42h1m8 0h1"/></svg></span>
+        <div class="client-row-name">
+          <strong>{{ client.router.name }}</strong>
+        </div>
+      </div>
+
+      <div class="client-cell" data-label="Модель" role="cell">
+        <strong class="client-model">{{ client.device_model|default:"Неизвестно" }}</strong>
+        {% if client.device_model %}<small class="client-cell-note">Получена от роутера</small>
+        {% else %}<small class="client-cell-note">Появится после проверки подключения</small>{% endif %}
+      </div>
+
+      <div class="client-cell client-firmware-cell" data-label="Версия ОС" role="cell">
+        {% for connection in client.connections %}
+        <div class="client-firmware-row">
+          <div class="client-firmware-version">
+            {% if connection.firmware %}
+            <span class="firmware-current-check" aria-label="Установленная версия">✓</span>
+            <strong>{{ connection.firmware }}</strong>
+            {% else %}<strong class="client-cell-empty">Неизвестно</strong>{% endif %}
+          </div>
+          {% if connection.firmware and not connection.firmware_current %}<small class="client-cell-note">Последняя известная · {{ connection.firmware_at|date:"d.m H:i" }}</small>{% endif %}
+          {% if connection.firmware_update_available %}
+          <form method="post" action="{% url 'firmware_update' client.router.pk connection.pk %}" class="firmware-check-form" onsubmit="return confirm('Установить найденное обновление KeeneticOS? Роутер автоматически перезагрузится и временно потеряет связь.')">
+            {% csrf_token %}<button class="firmware-check-button" type="submit" aria-label="Установить KeeneticOS {{ connection.firmware_update_version|default:'доступную версию' }} на роутер {{ client.router.name }}">Установить KeeneticOS {{ connection.firmware_update_version|default:"обновление" }}</button>
+          </form>
+          {% else %}
+          <form method="post" action="{% url 'firmware_check' client.router.pk connection.pk %}" class="firmware-check-form">{% csrf_token %}<button class="firmware-check-button" type="submit">Проверить обновления</button></form>
+          {% endif %}
+          {% if connection.firmware_update_available %}
+          <small class="firmware-update-label">Доступна новая версия{% if connection.firmware_update_version %}: {{ connection.firmware_update_version }}{% endif %}{% if connection.firmware_update_at %} · проверено {{ connection.firmware_update_at|date:"d.m H:i" }}{% endif %}</small>
+          {% elif connection.firmware_update_available == False %}
+          <small class="client-cell-note firmware-check-result">Вы используете последнюю версию{% if connection.firmware_update_at %} · проверено {{ connection.firmware_update_at|date:"d.m H:i" }}{% endif %}</small>
+          {% elif not connection.firmware_update_at %}<small class="client-cell-note firmware-check-result">Наличие обновлений не проверено</small>
+          {% else %}<small class="client-cell-note firmware-check-result">Не удалось определить наличие обновления · {{ connection.firmware_update_at|date:"d.m H:i" }}</small>{% endif %}
+        </div>
+        {% empty %}<span class="client-cell-empty">Нет данных прошивки</span>{% endfor %}
+      </div>
+
+      <div class="client-cell client-connections-cell" data-label="Время работы" role="cell">
+        {% for connection in client.connections %}
+        <div class="client-connection-row">
+          <div class="client-connection-info">
+            <small class="client-connection-state {{ connection.status }}">{{ connection.get_status_display }}</small>
+            <span class="client-uptime">{% if connection.uptime_seconds != None %}{{ connection.uptime_display }}{% else %}Время неизвестно{% endif %}</span>
+            <small>С перезагрузки{% if connection.diagnostics_at %} · проверено {{ connection.diagnostics_at|date:"d.m H:i" }}{% endif %}</small>
+          </div>
+          <form method="post" action="{% url 'connection_check' client.router.pk connection.pk %}" class="client-check-form">
+            {% csrf_token %}<button class="client-check-button" type="submit" aria-label="Проверить подключение {{ connection.name }}">Проверить</button>
+          </form>
+        </div>
+        {% empty %}
+        <span class="client-cell-empty">Подключения не добавлены</span>
+        {% endfor %}
+      </div>
+
+      <div class="client-cell client-panels-cell" data-label="Панели" role="cell">
+        {% for panel in client.panels %}
+        <div class="client-panel-entry">
+          <a class="client-panel-link" href="https://{{ panel.domain }}/" target="_blank" rel="noopener noreferrer" aria-label="Открыть {{ panel.name|default:panel.get_kind_display }}">
+            <span class="client-panel-link-label">{{ panel.name|default:panel.get_kind_display }}</span>
+            <span class="panel-button-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="client-panel-edit" href="{% url 'panel_access_edit' client.router.pk panel.pk %}">Изменить</a>
+        </div>
+        {% empty %}
+        <span class="client-cell-empty">Панели не добавлены</span>
+        {% endfor %}
+      </div>
+
+      <div class="client-cell client-row-actions" data-label="Действия" role="cell">
+        <a class="client-open-link" href="{% url 'router' client.router.pk %}">Диагностика и управление <span aria-hidden="true">→</span></a>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<div class="empty-state client-empty-state">
+  <div class="empty-icon">♙</div>
+  <h3>Клиентов пока нет</h3>
+  <p>Добавьте роутер клиента, затем укажите его CrazeDNS-домен.</p>
+  <a class="primary button-link" href="{% url 'router_add' %}">Добавить первого клиента</a>
+</div>
+{% endif %}
+{% endblock %}

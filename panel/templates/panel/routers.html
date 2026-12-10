@@ -1,0 +1,12 @@
+{% extends "panel/base.html" %}
+{% block title %}Роутеры{% endblock %}
+{% block crumb %}Роутеры{% endblock %}
+{% block content %}
+<section class="page-head"><div><div class="eyebrow">УПРАВЛЯЕМАЯ СЕТЬ</div><h1>Роутеры</h1><p class="muted">Список автоматически синхронизируется с добавленными клиентами.</p></div></section>
+<section><div class="section-title"><h2>Клиентские роутеры</h2><span class="count">{{ routers|length }}</span></div><div class="grid">
+{% for row in routers %}{% with router=row.router %}<article class="router-card"><a class="card-main" href="{% url 'router' router.pk %}"><div class="router-mark">⌁</div><div><h3>{{ router.name }}</h3><p class="muted">{% if row.device_model %}{{ row.device_model }} · Получена от роутера{% else %}Модель появится после проверки подключения{% endif %}</p></div><span class="arrow">↗</span></a><div class="connection-list">
+{% for connection in router.connections.all %}<div class="connection"><span class="dot {{ connection.status }}"></span><div class="connection-main"><strong>{{ connection.name }}</strong><small>{{ connection.get_method_display }} · {{ connection.get_status_display }}{% if connection.checked_at %} · {{ connection.checked_at|date:"d.m H:i" }}{% endif %}</small></div><div class="firmware">{% if connection.firmware %}<strong>{{ connection.firmware }}</strong><small>{% if connection.firmware_current %}Текущая KeeneticOS{% else %}Последняя известная · {{ connection.firmware_at|date:"d.m.Y H:i" }}{% endif %}</small>{% else %}<span class="muted">Версия неизвестна</span>{% endif %}</div></div>
+{% empty %}<p class="empty-inline">Подключения пока не добавлены.</p>{% endfor %}</div></article>{% endwith %}
+{% empty %}<div class="empty-state"><div class="empty-icon">⌁</div><h3>Роутеров пока нет</h3><p>Добавьте клиента в соответствующем разделе — его роутер автоматически появится здесь.</p><a class="primary button-link" href="{% url 'clients' %}">Перейти к клиентам</a></div>{% endfor %}
+</div></section>
+{% endblock %}

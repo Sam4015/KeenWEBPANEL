@@ -1,0 +1,194 @@
+import re
+
+from django.contrib.auth.models import AbstractUser
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.db.models import Q
+from django.utils import timezone
+
+
+DOMAIN_RE = re.compile(
+    r"(?=^.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
+    r"[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z"
+)
+ROUTER_DOMAIN_RE = re.compile(
+    r"(?=^.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.){1,2}"
+    r"[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z"
+)
+ROUTER_DOMAIN_PATTERN = (
+    r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.){1,2}"
+    r"[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+)
+
+
+def validate_domain(value):
+    if not DOMAIN_RE.fullmatch(value):
+        raise ValidationError("Введите домен без протокола, пути и порта.")
+
+
+class User(AbstractUser):
+    must_change_password = models.BooleanField(default=False)
+
+
+class Router(models.Model):
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="routers")
+    name = models.CharField("Название", max_length=100)
+    model = models.CharField("Модель", max_length=100, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return self.name
+
+
+class Connection(models.Model):
+    class AuthMethod(models.TextChoices):
+        DIGEST = "digest", "Пароль (Digest)"
+        TOKEN = "token", "Токен доступа (KeeneticOS 5.1.9+)"
+
+    class Method(models.TextChoices):
+        VPN = "vpn", "VPN"
+        TUNNEL = "tunnel", "Туннель"
+        DIRECT = "direct", "Прямой адрес"
+
+    class Status(models.TextChoices):
+        UNKNOWN = "unknown", "Неизвестно"
+        ONLINE = "online", "Онлайн"
+        OFFLINE = "offline", "Офлайн"
+
+    router = models.ForeignKey(Router, related_name="connections", on_delete=models.CASCADE)
+    name = models.CharField("Название подключения", max_length=100)
+    method = models.CharField("Способ", max_length=10, choices=Method.choices)
+    endpoint = models.URLField("Адрес интерфейса Keenetic", max_length=300)
+    auth_method = models.CharField(max_length=8, choices=AuthMethod.choices, default=AuthMethod.DIGEST)
+    username = models.CharField("Логин Keenetic", max_length=150, blank=True)
+    password = models.CharField("Пароль Keenetic", max_length=255, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.UNKNOWN)
+    checked_at = models.DateTimeField(null=True, blank=True)
+    firmware = models.CharField(max_length=120, blank=True)
+    firmware_at = models.DateTimeField(null=True, blank=True)
+    firmware_update_available = models.BooleanField(null=True, blank=True)
+    firmware_update_version = models.CharField(max_length=120, blank=True)
+    firmware_update_at = models.DateTimeField(null=True, blank=True)
+    device_model = models.CharField(max_length=120, blank=True)
+    hostname = models.CharField(max_length=120, blank=True)
+    cpu_load = models.PositiveSmallIntegerField(null=True, blank=True)
+    memory_used_kb = models.PositiveBigIntegerField(null=True, blank=True)
+    memory_total_kb = models.PositiveBigIntegerField(null=True, blank=True)
+    swap_used_kb = models.PositiveBigIntegerField(null=True, blank=True)
+    swap_total_kb = models.PositiveBigIntegerField(null=True, blank=True)
+    uptime_seconds = models.PositiveBigIntegerField(null=True, blank=True)
+    diagnostics_at = models.DateTimeField(null=True, blank=True)
+    diagnostic_message = models.CharField(max_length=120, blank=True)
+    interfaces_data = models.JSONField(default=list, blank=True)
+    interfaces_at = models.DateTimeField(null=True, blank=True)
+    interface_order = models.JSONField(default=list, blank=True)
+    hidden_interface_groups = models.JSONField(default=list, blank=True)
+
+    @property
+    def interface_groups(self):
+        groups = {}
+        order = {key: index for index, key in enumerate(self.interface_order or []) if isinstance(key, str)}
+        for source_index, interface in enumerate(self.interfaces_data or []):
+            if not isinstance(interface, dict):
+                continue
+            interface_type = str(interface.get("type") or "").strip() or "Другие"
+            interface_name = str(interface.get("name") or "").strip()
+            interface_key = f"{interface_type}::{interface_name}"
+            groups.setdefault(interface_type, []).append((order.get(interface_key, len(order)), source_index, interface))
+        return [
+            {
+                "name": name,
+                "interfaces": [interface for _, _, interface in sorted(interfaces, key=lambda row: (row[0], row[1]))],
+            }
+            for name, interfaces in sorted(groups.items(), key=lambda item: item[0].casefold())
+        ]
+
+    @property
+    def interface_items(self):
+        order = {key: index for index, key in enumerate(self.interface_order or []) if isinstance(key, str)}
+        interfaces = [
+            (source_index, interface)
+            for source_index, interface in enumerate(self.interfaces_data or [])
+            if isinstance(interface, dict)
+        ]
+        return [
+            interface
+            for _, interface in sorted(
+                interfaces,
+                key=lambda row: (
+                    order.get(f"{row[1].get('type') or 'Другие'}::{row[1].get('name') or ''}", len(order)),
+                    row[0],
+                ),
+            )
+        ]
+
+    @property
+    def firmware_current(self):
+        return bool(
+            self.firmware
+            and self.firmware_at
+            and self.checked_at
+            and self.status == self.Status.ONLINE
+            and self.firmware_at >= self.checked_at
+        )
+
+    @property
+    def memory_percent(self):
+        if not self.memory_total_kb:
+            return None
+        return round(self.memory_used_kb * 100 / self.memory_total_kb)
+
+    @property
+    def swap_percent(self):
+        if not self.swap_total_kb:
+            return None
+        return round(self.swap_used_kb * 100 / self.swap_total_kb)
+
+    @property
+    def uptime_display(self):
+        if self.uptime_seconds is None:
+            return "Неизвестно"
+        days, remainder = divmod(self.uptime_seconds, 86400)
+        hours, remainder = divmod(remainder, 3600)
+        minutes = remainder // 60
+        parts = []
+        if days:
+            parts.append(f"{days} д")
+        if hours or days:
+            parts.append(f"{hours} ч")
+        parts.append(f"{minutes} мин")
+        return " ".join(parts)
+
+    def save(self, *args, **kwargs):
+        if self.password and not self.password.startswith("fernet$"):
+            from .secrets import encrypt_secret
+            self.password = "fernet$" + encrypt_secret(self.password)
+        super().save(*args, **kwargs)
+
+
+class PanelLink(models.Model):
+    class Kind(models.TextChoices):
+        ROUTER = "router", "Панель роутера"
+        EXTRA = "extra", "Дополнительная панель"
+
+    class Status(models.TextChoices):
+        UNKNOWN = "unknown", "Неизвестно"
+        ONLINE = "online", "Активна"
+        OFFLINE = "offline", "Неактивна"
+
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="panels")
+    router = models.ForeignKey(Router, null=True, blank=True, on_delete=models.SET_NULL)
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    name = models.CharField("Название панели", max_length=100, blank=True, default="")
+    domain = models.CharField(max_length=253, validators=[validate_domain])
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.UNKNOWN)
+    checked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "kind"],
+                condition=Q(router__isnull=True),
+                name="unique_standalone_panel_kind_owner",
+            ),
+        ]

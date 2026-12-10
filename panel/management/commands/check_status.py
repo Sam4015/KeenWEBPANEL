@@ -1,0 +1,468 @@
+import hashlib
+import json
+import re
+import ssl
+import time
+from http.cookiejar import CookieJar
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit, urlunsplit
+from urllib.request import (
+    HTTPCookieProcessor,
+    HTTPDigestAuthHandler,
+    HTTPPasswordMgrWithDefaultRealm,
+    HTTPSHandler,
+    Request,
+    build_opener,
+)
+
+from django.core.management.base import BaseCommand
+from django.utils import timezone
+
+from panel.models import Connection
+from panel.secrets import decrypt_secret
+
+
+def https_opener(endpoint="", username="", password="", auth_method="digest"):
+    handlers = [HTTPSHandler(context=ssl.create_default_context())]
+    if auth_method == "token" and password:
+        opener = build_opener(*handlers)
+        opener.addheaders.append(("X-NDMA-TKN", password))
+        return opener
+    if username and auth_method == "digest":
+        password_manager = HTTPPasswordMgrWithDefaultRealm()
+        password_manager.add_password(None, endpoint, username, password)
+        handlers.append(HTTPDigestAuthHandler(password_manager))
+    return build_opener(*handlers)
+
+
+def _endpoint_url(endpoint_url, path):
+    endpoint = urlsplit(endpoint_url)
+    return urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + path, "", ""))
+
+
+def _rci_url(connection, path):
+    return _endpoint_url(connection.endpoint, path)
+
+
+def password_opener(endpoint, username, password):
+    """Use Keenetic's interactive RCI password challenge, with legacy Digest fallback."""
+    cookies = CookieJar()
+    opener = build_opener(HTTPSHandler(context=ssl.create_default_context()), HTTPCookieProcessor(cookies))
+    auth_url = _endpoint_url(endpoint, "/auth")
+    challenge_response = None
+    try:
+        challenge_response = opener.open(auth_url, timeout=15)
+    except HTTPError as error:
+        challenge_response = error
+
+    headers = getattr(challenge_response, "headers", {})
+    realm = headers.get("X-NDM-Realm", "")
+    challenge = headers.get("X-NDM-Challenge", "")
+    if not realm or not challenge:
+        return https_opener(endpoint, username, password, "digest")
+
+    password_md5 = hashlib.md5(f"{username}:{realm}:{password}".encode(), usedforsecurity=False).hexdigest()
+    response_hash = hashlib.sha256(f"{challenge}{password_md5}".encode()).hexdigest()
+    request = Request(
+        auth_url,
+        data=json.dumps({"login": username, "password": response_hash}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with opener.open(request, timeout=15):
+        return opener
+
+
+def connection_opener(connection):
+    password = decrypt_secret(connection.password.removeprefix("fernet$")) if connection.password else ""
+    if connection.auth_method == "token":
+        return https_opener(connection.endpoint, connection.username, password, "token")
+    if connection.username and password:
+        return password_opener(connection.endpoint, connection.username, password)
+    return https_opener(connection.endpoint)
+
+
+def probe_connection(connection):
+    endpoint = urlsplit(connection.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        return False, ""
+    version_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/version", "", ""))
+    try:
+        opener = connection_opener(connection)
+        with opener.open(version_url, timeout=15) as response:
+            data = json.loads(response.read(65536))
+        if not isinstance(data, dict):
+            return True, ""
+        version = data.get("title") or data.get("release") or ""
+        return True, str(version)[:120]
+    except HTTPError as error:
+        return error.code in {401, 403, 429}, ""
+    except (OSError, URLError, ValueError, TimeoutError):
+        return False, ""
+
+
+def probe_firmware_update(connection):
+    """Compare Keenetic's latest firmware catalog entry with its installed version."""
+    endpoint = urlsplit(connection.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        return None
+
+    url = _rci_url(connection, "/rci/components/list")
+    request = Request(
+        url,
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        opener = connection_opener(connection)
+        with opener.open(request, timeout=45) as response:
+            data = json.loads(response.read(1024 * 1024))
+        if not isinstance(data, dict):
+            return None
+
+        # Firmware catalog discovery is a session-bound background process.
+        # Keep the same opener (and its cookies) while polling the same RCI URL.
+        for _ in range(45):
+            if data.get("continued") is not True:
+                break
+            time.sleep(1)
+            with opener.open(url, timeout=15) as response:
+                data = json.loads(response.read(1024 * 1024))
+            if not isinstance(data, dict):
+                return None
+
+        if data.get("continued") is True:
+            return None
+        installed = data.get("local")
+        latest = data.get("firmware")
+        if not isinstance(installed, dict) or not isinstance(latest, dict):
+            return None
+
+        installed_version = str(installed.get("title") or installed.get("version") or "").strip()
+        latest_version = str(latest.get("title") or latest.get("version") or "").strip()
+        installed_key = _firmware_version_key(installed_version)
+        latest_key = _firmware_version_key(latest_version)
+        if not installed_version or not latest_version or installed_key is None or latest_key is None:
+            return None
+
+        available = latest_key > installed_key
+        return {
+            "available": available,
+            "version": latest_version[:120] if available else "",
+        }
+    except (HTTPError, OSError, URLError, ValueError, TimeoutError):
+        return None
+
+
+def _firmware_version_key(version):
+    """Parse common Keenetic titles such as 5.1.10 and 5.2 Beta 4."""
+    match = re.fullmatch(
+        r"\s*v?(\d+(?:\.\d+)*)\s*(?:(alpha|beta|rc)\s*(\d*)?)?\s*",
+        version,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+    numbers = tuple(int(part) for part in match.group(1).split("."))
+    numbers += (0,) * max(0, 8 - len(numbers))
+    # Stable releases sort above alpha, beta, and release candidates of the same version.
+    suffix = ("alpha", "beta", "rc", None).index(
+        match.group(2).casefold() if match.group(2) else None,
+    )
+    suffix_number = int(match.group(3) or 0)
+    return numbers, suffix, suffix_number
+
+
+def request_firmware_update(connection):
+    """Ask the router to install its already-confirmed available update."""
+    endpoint = urlsplit(connection.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        return False
+    request = Request(
+        _rci_url(connection, "/rci/system/update"),
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with connection_opener(connection).open(request, timeout=30) as response:
+            return 200 <= response.status < 400
+    except (HTTPError, OSError, URLError, TimeoutError):
+        return False
+
+
+def request_router_reboot(connection):
+    """Send the explicit RCI reboot command through this saved connection."""
+    endpoint = urlsplit(connection.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        return False
+    request = Request(
+        _rci_url(connection, "/rci/system/reboot"),
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with connection_opener(connection).open(request, timeout=15) as response:
+            return 200 <= response.status < 400
+    except (HTTPError, OSError, URLError, TimeoutError):
+        return False
+
+
+def probe_system(connection):
+    endpoint = urlsplit(connection.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        return {"_error": "configuration"}
+    system_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/system", "", ""))
+    try:
+        opener = connection_opener(connection)
+        with opener.open(system_url, timeout=15) as response:
+            data = json.loads(response.read(65536))
+        return data if isinstance(data, dict) else {"_error": "invalid_response"}
+    except HTTPError as error:
+        if error.code == 401:
+            return {"_error": "auth"}
+        if error.code == 403:
+            detail = error.headers.get("X-Detail", "") if error.headers else ""
+            if "0x14" in detail or "Access Denied" in detail:
+                return {"_error": "remote_access"}
+            return {"_error": "forbidden"}
+        if error.code == 404:
+            return {"_error": "endpoint"}
+        return {"_error": "router_error" if error.code >= 500 else "http"}
+    except (OSError, URLError, TimeoutError):
+        return {"_error": "network"}
+    except ValueError:
+        return {"_error": "invalid_response"}
+
+
+def _interface_records(data):
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if not isinstance(data, dict):
+        return []
+
+    if any(key in data for key in ("id", "interface-name", "interface_name")):
+        return [data]
+    for key in ("interface", "interfaces", "result"):
+        nested = data.get(key)
+        if isinstance(nested, list):
+            return [item for item in nested if isinstance(item, dict)]
+        if isinstance(nested, dict):
+            if any(key in nested for key in ("id", "interface-name", "interface_name")):
+                return [nested]
+            values = list(nested.values())
+            if values and all(isinstance(item, dict) for item in values):
+                return values
+
+    values = list(data.values())
+    if values and all(isinstance(item, dict) for item in values):
+        return values
+    return []
+
+
+def _interface_uptime(seconds):
+    if seconds is None:
+        return "Неизвестно"
+    days, remainder = divmod(seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes = remainder // 60
+    parts = []
+    if days:
+        parts.append(f"{days} д")
+    if hours or days:
+        parts.append(f"{hours} ч")
+    if minutes or not parts:
+        parts.append(f"{minutes} мин")
+    return " ".join(parts)
+
+
+def normalize_interfaces(data):
+    interfaces = []
+    for item in _interface_records(data):
+        name = str(item.get("interface-name") or item.get("interface_name") or item.get("name") or item.get("id") or "").strip()
+        if not name:
+            continue
+
+        connected = item.get("connected")
+        if isinstance(connected, bool):
+            is_connected = connected
+        elif isinstance(connected, str) and connected.lower() in {"yes", "true", "up", "connected"}:
+            is_connected = True
+        elif isinstance(connected, str) and connected.lower() in {"no", "false", "down", "disconnected"}:
+            is_connected = False
+        else:
+            is_connected = None
+
+        state = str(item.get("state") or "").lower()
+        link = str(item.get("link") or "").lower()
+        if is_connected is True:
+            status, status_key = "Подключён", "online"
+        elif is_connected is False or state == "down" or link == "down":
+            status, status_key = "Отключён", "offline"
+        elif state == "up" or link == "up":
+            status, status_key = "Активен", "online"
+        else:
+            status, status_key = "Неизвестно", "unknown"
+
+        uptime = _number(item.get("uptime"))
+        interfaces.append({
+            "name": name[:120],
+            "description": str(item.get("description") or "")[:160],
+            "type": str(item.get("type") or item.get("interface-type") or item.get("interface_type") or "")[:60],
+            "status": status,
+            "status_key": status_key,
+            "uptime_seconds": uptime,
+            "uptime_display": _interface_uptime(uptime),
+        })
+    return interfaces
+
+
+def probe_interfaces(connection):
+    endpoint = urlsplit(connection.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        return {"_error": "configuration"}
+    try:
+        opener = connection_opener(connection)
+        with opener.open(_rci_url(connection, "/rci/show/interface"), timeout=15) as response:
+            data = json.loads(response.read(131072))
+        interfaces = normalize_interfaces(data)
+        if not interfaces:
+            return {"_error": "invalid_response"}
+        return {"interfaces": interfaces}
+    except HTTPError as error:
+        if error.code == 401:
+            return {"_error": "auth"}
+        if error.code == 403:
+            detail = error.headers.get("X-Detail", "") if error.headers else ""
+            if "0x14" in detail or "Access Denied" in detail:
+                return {"_error": "remote_access"}
+            return {"_error": "forbidden"}
+        if error.code == 404:
+            return {"_error": "endpoint"}
+        return {"_error": "router_error" if error.code >= 500 else "http"}
+    except (OSError, URLError, TimeoutError):
+        return {"_error": "network"}
+    except ValueError:
+        return {"_error": "invalid_response"}
+
+
+def _number(value):
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _pair(data, pair_key, total_key, free_key):
+    pair = data.get(pair_key)
+    if isinstance(pair, str) and "/" in pair:
+        used, total = pair.split("/", 1)
+        used, total = _number(used), _number(total)
+        if used is not None and total is not None:
+            return min(used, total), total
+    total, free = _number(data.get(total_key)), _number(data.get(free_key))
+    if total is not None and free is not None:
+        return max(0, total - min(total, free)), total
+    return None, None
+
+
+def update_system_diagnostics(connection, data, checked_at):
+    connection.hostname = str(data.get("hostname") or "")[:120]
+    connection.cpu_load = min(100, _number(data.get("cpuload"))) if _number(data.get("cpuload")) is not None else None
+    connection.memory_used_kb, connection.memory_total_kb = _pair(data, "memory", "memtotal", "memfree")
+    connection.swap_used_kb, connection.swap_total_kb = _pair(data, "swap", "swaptotal", "swapfree")
+    connection.uptime_seconds = _number(data.get("uptime"))
+    connection.diagnostics_at = checked_at
+    connection.diagnostic_message = "Данные получены от роутера"
+    connection.save(update_fields=[
+        "hostname", "cpu_load", "memory_used_kb", "memory_total_kb", "swap_used_kb",
+        "swap_total_kb", "uptime_seconds", "diagnostics_at", "diagnostic_message",
+    ])
+
+
+def refresh_connection(connection):
+    """Check a single connection immediately after its credentials are saved."""
+    now = timezone.now()
+    online, version = probe_connection(connection)
+    connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
+    connection.checked_at = now
+    update_fields = ["status", "checked_at"]
+    if version:
+        connection.firmware = version
+        connection.firmware_at = now
+        update_fields.extend(["firmware", "firmware_at"])
+
+    if online:
+        update = probe_firmware_update(connection)
+        if update is not None:
+            connection.firmware_update_available = update["available"]
+            connection.firmware_update_version = update["version"]
+            connection.firmware_update_at = now
+            update_fields.extend([
+                "firmware_update_available", "firmware_update_version", "firmware_update_at",
+            ])
+
+        try:
+            opener = connection_opener(connection)
+            with opener.open(_rci_url(connection, "/rci/show/version"), timeout=15) as response:
+                version_data = json.loads(response.read(65536))
+            if isinstance(version_data, dict) and (version_data.get("model") or version_data.get("device")):
+                model_name = str(version_data.get("model") or "").strip()
+                device_code = str(version_data.get("device") or "").strip()
+                if model_name and device_code and device_code.casefold() not in model_name.casefold():
+                    device_model = f"{model_name} ({device_code})"
+                else:
+                    device_model = model_name or device_code
+                connection.device_model = device_model[:120]
+                update_fields.append("device_model")
+        except (HTTPError, OSError, URLError, ValueError, TimeoutError):
+            pass
+
+        system = probe_system(connection)
+        if "_error" not in system:
+            update_system_diagnostics(connection, system, now)
+
+        interfaces = probe_interfaces(connection)
+        if "interfaces" in interfaces:
+            connection.interfaces_data = interfaces["interfaces"]
+            connection.interfaces_at = now
+            connection.diagnostic_message = f"Получено интерфейсов: {len(connection.interfaces_data)}"
+            update_fields.extend(["interfaces_data", "interfaces_at"])
+        else:
+            connection.diagnostic_message = {
+                "auth": "RCI отклонил доступ. Проверьте логин и права; на KeeneticOS 5.1.9+ может потребоваться токен.",
+                "remote_access": "Удалённый доступ к GUI запрещён (403/0x14). Разрешите его в настройках роутера («Пользователи и доступ»).",
+                "forbidden": "RCI вернул 403: проверьте адрес интерфейса роутера и права доступа.",
+                "endpoint": "Команда интерфейсов не найдена по этому адресу RCI",
+                "configuration": "Проверьте HTTPS-адрес подключения",
+                "network": "Нет ответа от интерфейса RCI",
+                "router_error": "Роутер вернул ошибку при чтении интерфейсов",
+                "http": "Не удалось прочитать интерфейсы роутера",
+                "invalid_response": "Роутер вернул интерфейсы в неизвестном формате",
+            }.get(interfaces["_error"], "Интерфейсы роутера не получены")
+    else:
+        connection.diagnostic_message = "Роутер не ответил на проверку"
+
+    connection.save(update_fields=update_fields + ["diagnostic_message"])
+    return connection
+
+
+def probe_panel(panel):
+    opener = https_opener(f"https://{panel.domain}/")
+    try:
+        with opener.open(f"https://{panel.domain}/", timeout=12) as response:
+            return 200 <= response.status < 400
+    except HTTPError as error:
+        return error.code in {401, 403, 429}
+    except (OSError, URLError, TimeoutError):
+        return False
+
+
+class Command(BaseCommand):
+    help = "Check Keenetic router RCI connections and diagnostics."
+
+    def handle(self, *args, **options):
+        for connection in Connection.objects.select_related("router").iterator():
+            refresh_connection(connection)

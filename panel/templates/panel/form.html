@@ -1,0 +1,4 @@
+{% extends "panel/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}<a class="back-link" href="{% url 'overview' %}">← Обзор</a><section class="page-head"><div class="eyebrow">НАСТРОЙКА</div><h1>{{ title }}</h1>{% if forced %}<p>Для защиты панели задайте новый пароль перед продолжением.</p>{% endif %}</section>
+<form method="post" class="form-card">{% csrf_token %}{{ form.as_p }}<button class="primary">Сохранить</button></form>{% if delete_url %}<form method="post" action="{{ delete_url }}" class="form-card danger-form" onsubmit="return confirm('Удалить эту панель? Это действие нельзя отменить.')"><div><strong>{{ delete_label }}</strong><p class="muted">Адрес будет удалён из списка клиента.</p></div>{% csrf_token %}<button class="danger-button" type="submit">Удалить панель</button></form>{% endif %}{% endblock %}

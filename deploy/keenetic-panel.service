@@ -1,0 +1,19 @@
+[Unit]
+Description=KeenWEBPANEL Django application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/keenetic-webpanel
+EnvironmentFile=/etc/keenetic-webpanel.env
+ExecStart=/opt/keenetic-webpanel/.venv/bin/gunicorn wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 30
+Restart=on-failure
+User=keenetic-webpanel
+Group=keenetic-webpanel
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

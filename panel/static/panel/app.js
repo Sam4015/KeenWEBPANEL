@@ -1,0 +1,100 @@
+document.querySelector("#theme-toggle")?.addEventListener("click",()=>{const root=document.documentElement;root.dataset.theme=root.dataset.theme==="dark"?"light":"dark";localStorage.setItem("theme",root.dataset.theme)});
+document.querySelectorAll("input[pattern]").forEach(input=>{input.addEventListener("invalid",()=>{if(input.validity.patternMismatch)input.setCustomValidity("Введите домен без протокола, пути и порта.")});input.addEventListener("input",()=>input.setCustomValidity(""))});
+document.querySelectorAll('input[type="password"]').forEach(input=>{const wrapper=document.createElement("span");wrapper.className="password-field";input.parentNode.insertBefore(wrapper,input);wrapper.append(input);const toggle=document.createElement("button");toggle.type="button";toggle.className="password-toggle";toggle.textContent="Показать";toggle.setAttribute("aria-label","Показать пароль");toggle.setAttribute("aria-pressed","false");toggle.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();const visible=input.type==="password";input.type=visible?"text":"password";toggle.textContent=visible?"Скрыть":"Показать";toggle.setAttribute("aria-label",visible?"Скрыть пароль":"Показать пароль");toggle.setAttribute("aria-pressed",String(visible));input.focus()});wrapper.append(toggle)});
+
+document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
+  const toggle=panel.querySelector("[data-hide-inactive-toggle]");
+  const status=panel.querySelector("[data-interface-order-status]");
+  const endpoint=panel.dataset.saveOrderUrl;
+  const csrf=(document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)||[])[1];
+  const visibilityEndpoint=panel.dataset.saveInterfaceVisibilityUrl;
+  const groupList=panel.querySelector(".interface-groups-list");
+  const interfaceRows=groupList?[...groupList.querySelectorAll(":scope > .diagnostic-interface")]:[];
+  const typeFilter=panel.querySelector("[data-interface-type-filter]");
+  const typeFilterToggle=panel.querySelector("[data-interface-type-filter-toggle]");
+  const applyVisibility=()=>{
+    const hideInactive=toggle?.getAttribute("aria-pressed")==="true";
+    interfaceRows.forEach(row=>{
+      const typeToggle=[...panel.querySelectorAll("[data-interface-visibility-toggle]")].find(input=>input.value===row.dataset.interfaceType);
+      const showType=typeToggle?typeToggle.checked:true;
+      row.hidden=!showType||(hideInactive&&row.dataset.status==="offline");
+    });
+  };
+  if(toggle)toggle.addEventListener("click",()=>{
+    const hideInactive=toggle.getAttribute("aria-pressed")!=="true";
+    toggle.setAttribute("aria-pressed",String(hideInactive));
+    toggle.textContent=hideInactive?"Показать все":"Скрыть неактивные";
+    panel.classList.toggle("hide-inactive",hideInactive);
+    applyVisibility();
+  });
+  typeFilterToggle?.addEventListener("click",()=>{
+    const expanded=typeFilterToggle.getAttribute("aria-expanded")!=="true";
+    typeFilterToggle.setAttribute("aria-expanded",String(expanded));
+    typeFilterToggle.textContent=expanded?"Скрыть фильтр":"Фильтр интерфейсов";
+    if(typeFilter)typeFilter.hidden=!expanded;
+  });
+  typeFilter?.querySelectorAll("[data-interface-visibility-toggle]").forEach(input=>input.addEventListener("change",async()=>{
+    applyVisibility();
+    if(!visibilityEndpoint)return;
+    if(status)status.textContent="Сохраняем фильтр…";
+    try{
+      const hiddenGroups=[...typeFilter.querySelectorAll("[data-interface-visibility-toggle]:not(:checked)")].map(item=>item.value);
+      const response=await fetch(visibilityEndpoint,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":decodeURIComponent(csrf||"")},body:JSON.stringify({hidden_groups:hiddenGroups})});
+      if(!response.ok)throw new Error("save failed");
+      if(status)status.textContent="Фильтр сохранён";
+    }catch(error){if(status)status.textContent="Не удалось сохранить фильтр"}
+  }));
+  let dragged=null;
+  let originalOrder="";
+  let changed=false;
+  const persistOrder=async()=>{
+    if(!endpoint||!status)return;
+    status.textContent="Сохраняем порядок…";
+    try{
+      const order=[...groupList.querySelectorAll(":scope > .diagnostic-interface")].map(row=>row.dataset.interfaceId);
+      const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":decodeURIComponent(csrf||"")},body:JSON.stringify({order})});
+      if(!response.ok)throw new Error("save failed");
+      status.textContent="Порядок сохранён";
+    }catch(error){status.textContent="Не удалось сохранить порядок"}
+  };
+  panel.addEventListener("pointerdown",event=>{
+    if(!event.target.closest("[data-interface-drag-handle]"))return;
+    const row=event.target.closest(".diagnostic-interface");
+    if(!row||row.hidden)return;
+    dragged=row;
+    originalOrder=[...groupList.querySelectorAll(":scope > .diagnostic-interface")].map(item=>item.dataset.interfaceId).join("|");
+    changed=false;
+    row.classList.add("is-dragging");
+    event.target.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  });
+  panel.addEventListener("pointermove",event=>{
+    if(!dragged)return;
+    const target=document.elementFromPoint(event.clientX,event.clientY)?.closest(".diagnostic-interface");
+    if(!target||target===dragged||target.parentElement!==groupList)return;
+    panel.querySelectorAll(".diagnostic-interface.is-drop-target").forEach(row=>row.classList.remove("is-drop-target"));
+    target.classList.add("is-drop-target");
+    const bounds=target.getBoundingClientRect();
+    target.parentElement.insertBefore(dragged,event.clientY<bounds.top+bounds.height/2?target:target.nextSibling);
+    changed=true;
+  });
+  const finishDrag=()=>{
+    if(!dragged)return;
+    const currentOrder=[...groupList.querySelectorAll(":scope > .diagnostic-interface")].map(item=>item.dataset.interfaceId).join("|");
+    dragged.classList.remove("is-dragging");
+    panel.querySelectorAll(".diagnostic-interface.is-drop-target").forEach(row=>row.classList.remove("is-drop-target"));
+    dragged=null;
+    if(changed&&currentOrder!==originalOrder)persistOrder();
+  };
+  panel.addEventListener("pointerup",finishDrag);
+  panel.addEventListener("pointercancel",finishDrag);
+  panel.querySelectorAll(".diagnostic-interface").forEach(row=>row.addEventListener("keydown",event=>{
+    if(event.key!=="ArrowUp"&&event.key!=="ArrowDown")return;
+    event.preventDefault();
+    const sibling=event.key==="ArrowUp"?row.previousElementSibling:row.nextElementSibling;
+    if(!sibling)return;
+    groupList.insertBefore(row,event.key==="ArrowUp"?sibling: sibling.nextSibling);
+    row.focus();
+    persistOrder();
+  }));
+});

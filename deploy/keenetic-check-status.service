@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Keenetic router diagnostics
+After=network-online.target keenetic-panel.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/keenetic-webpanel
+EnvironmentFile=/etc/keenetic-webpanel.env
+ExecStart=/opt/keenetic-webpanel/.venv/bin/python manage.py check_status
+User=keenetic-webpanel
+Group=keenetic-webpanel
+UMask=0027

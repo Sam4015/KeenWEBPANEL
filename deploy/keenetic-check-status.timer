@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Keenetic router diagnostics every 180 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=180min
+AccuracySec=30s
+Unit=keenetic-check-status.service
+
+[Install]
+WantedBy=timers.target

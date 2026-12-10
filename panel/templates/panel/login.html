@@ -1,0 +1,6 @@
+{% extends "panel/base.html" %}
+{% block title %}Вход{% endblock %}
+{% block content %}
+<div class="login-wrap"><section class="login-card"><div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div><h1>С возвращением</h1><p class="muted">Войдите, чтобы управлять своими роутерами.</p>
+<form method="post">{% csrf_token %}{{ form.non_field_errors }}<label>Логин{{ form.username }}</label><label>Пароль{{ form.password }}</label><input type="hidden" name="next" value="{{ next }}"><button class="primary wide">Войти в панель</button></form></section></div>
+{% endblock %}

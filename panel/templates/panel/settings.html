@@ -1,0 +1,3 @@
+{% extends "panel/base.html" %}
+{% block title %}Настройки{% endblock %}
+{% block content %}<section class="page-head"><div><div class="eyebrow">УЧЁТНАЯ ЗАПИСЬ</div><h1>Настройки</h1><p class="muted">Управление безопасностью входа.</p></div></section><article class="settings-card"><div><strong>Пароль</strong><p class="muted">Меняйте пароль для защиты доступа к панели.</p></div><a class="button-link secondary" href="{% url 'change_password' %}">Изменить пароль</a></article><form method="post" action="{% url 'logout' %}" class="logout-form">{% csrf_token %}<button class="secondary">Выйти из аккаунта</button></form>{% endblock %}
