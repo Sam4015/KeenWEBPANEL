@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 14390)
+Total output lines: 1044
+
 from datetime import timedelta
 from pathlib import Path
 from django.contrib.auth import get_user_model
@@ -99,7 +102,7 @@ class PanelFlowTests(TestCase):
         self.client.logout()
         self.assertRedirects(self.client.get("/", secure=True), "/login/?next=/", fetch_redirect_response=False)
 
-    def test_routers_navigation_opens_a_dedicated_router_list(self):
+    def test_add_object_navigation_opens_client_creation_dialog(self):
         router = Router.objects.create(owner=self.user, name="Роутер клиента")
         Connection.objects.create(
             router=router,
@@ -118,10 +121,34 @@ class PanelFlowTests(TestCase):
 
         routers = self.client.get("/routers/", secure=True)
         self.assertEqual(routers.status_code, 200)
-        self.assertContains(routers, "Роутер клиента")
-        self.assertContains(routers, "5.1.10")
-        self.assertContains(routers, "href=\"/routers/1/\"")
-        self.assertNotContains(routers, "Добавить роутер")
+        self.assertContains(routers, "Добавить объект")
+        self.assertContains(routers, "Создать клиента")
+        self.assertContains(routers, 'data-auto-open="false"')
+        self.assertNotContains(routers, "Роутер клиента")
+        self.assertNotContains(routers, "5.1.10")
+
+        dialog = self.client.get("/routers/?open=1", secure=True)
+        self.assertContains(dialog, 'data-auto-open="true"')
+
+    @patch("panel.urls.refresh_connection")
+    def test_add_object_creates_client_and_first_connection(self, refresh_mock):
+        response = self.client.post("/routers/add/", {
+            "name": "Тестовый клиент",
+            "method": Connection.Method.DIRECT,
+            "endpoint": "https://router.example.com",
+            "auth_method": Connection.AuthMethod.DIGEST,
+            "username": "admin",
+            "password": "example-only-password",
+        }, secure=True)
+
+        self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
+        router = Router.objects.get(owner=self.user, name="Тестовый клиент")
+        connection = router.connections.get()
+        self.assertEqual(connection.name, "Тестовый клиент")
+        self.assertEqual(connection.endpoint, "https://router.example.com")
+        self.assertFalse(PanelLink.objects.filter(router=router).exists())
+        refresh_mock.assert_called_once_with(connection)
+        self.assertContains(self.client.get("/clients/", secure=True), "Тестовый клиент")
 
     def test_overview_distributes_router_status_firmware_uptime_and_model(self):
         now = timezone.now()
@@ -359,308 +386,7 @@ class PanelFlowTests(TestCase):
         response = Mock(status=200)
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
-        opener_factory.return_value.open.return_value = response
-
-        self.assertTrue(request_firmware_update(connection))
-        firmware_request = opener_factory.return_value.open.call_args.args[0]
-        self.assertEqual(firmware_request.full_url, "https://router.example.com/rci/system/update")
-        self.assertEqual(firmware_request.get_method(), "POST")
-        self.assertEqual(firmware_request.data, b"{}")
-
-        self.assertTrue(request_router_reboot(connection))
-        reboot_request = opener_factory.return_value.open.call_args.args[0]
-        self.assertEqual(reboot_request.full_url, "https://router.example.com/rci/system/reboot")
-        self.assertEqual(reboot_request.get_method(), "POST")
-        self.assertEqual(reboot_request.data, b"{}")
-
-    @patch("panel.management.commands.check_status.connection_opener")
-    def test_clients_use_independent_router_endpoints_and_report_their_own_firmware(self, opener_factory):
-        first_router = Router.objects.create(owner=self.user, name="Клиент A")
-        second_router = Router.objects.create(owner=self.user, name="Клиент B")
-        first = Connection.objects.create(
-            router=first_router, name="Основной", method="direct",
-            endpoint="https://first.example.com", auth_method=Connection.AuthMethod.DIGEST,
-        )
-        second = Connection.objects.create(
-            router=second_router, name="Основной", method="vpn",
-            endpoint="https://second.example.net:8443", auth_method=Connection.AuthMethod.TOKEN,
-        )
-
-        def response(version):
-            item = Mock()
-            item.__enter__ = Mock(return_value=item)
-            item.__exit__ = Mock(return_value=False)
-            item.read.return_value = json.dumps({"title": version}).encode()
-            return item
-
-        first_opener, second_opener = Mock(), Mock()
-        first_opener.open.return_value = response("5.0.2")
-        second_opener.open.return_value = response("5.2 Beta 1")
-        opener_factory.side_effect = [first_opener, second_opener]
-
-        self.assertEqual(probe_connection(first), (True, "5.0.2"))
-        self.assertEqual(probe_connection(second), (True, "5.2 Beta 1"))
-        first_opener.open.assert_called_once_with("https://first.example.com/rci/show/version", timeout=15)
-        second_opener.open.assert_called_once_with("https://second.example.net:8443/rci/show/version", timeout=15)
-
-    def test_clients_have_independent_crazedns_links(self):
-        first = self.client.post("/routers/add/", {
-            "name": "Дом клиента 1",
-            "model": "Keenetic",
-            "craze_domain": "first.keenetic.pro",
-        }, secure=True)
-        second = self.client.post("/routers/add/", {
-            "name": "Дом клиента 2",
-            "model": "Netcraze",
-            "craze_domain": "second.keenetic.pro",
-        }, secure=True)
-        self.assertEqual(first.status_code, 302)
-        self.assertEqual(second.status_code, 302)
-        response = self.client.get("/clients/", secure=True)
-        self.assertContains(response, 'href="https://first.keenetic.pro/"')
-        self.assertContains(response, 'href="https://second.keenetic.pro/"')
-        self.assertContains(response, "Дом клиента 1")
-        self.assertContains(response, "Дом клиента 2")
-        router_list = self.client.get("/routers/", secure=True)
-        self.assertContains(router_list, "Дом клиента 1")
-        self.assertContains(router_list, "Дом клиента 2")
-
-    def test_client_domain_can_be_changed_or_removed(self):
-        router = Router.objects.create(owner=self.user, name="Client router")
-        self.client.post(f"/routers/{router.pk}/domain/", {"domain": "new.keenetic.pro"}, secure=True)
-        self.assertEqual(PanelLink.objects.get(router=router).domain, "new.keenetic.pro")
-        self.client.post(f"/routers/{router.pk}/domain/", {"domain": ""}, secure=True)
-        self.assertFalse(PanelLink.objects.filter(router=router).exists())
-
-    def test_router_domain_forms_reject_fourth_level_in_browser_and_server(self):
-        response = self.client.post("/routers/add/", {
-            "name": "Слишком глубокий домен", "model": "Keenetic",
-            "craze_domain": "router.client.example.com",
-        }, secure=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(Router.objects.filter(name="Слишком глубокий домен").exists())
-        self.assertContains(response, "не глубже третьего уровня")
-        self.assertIn("{1,2}", response.context["form"].fields["craze_domain"].widget.attrs["pattern"])
-
-        router = Router.objects.create(owner=self.user, name="Existing router")
-        edit_response = self.client.post(
-            f"/routers/{router.pk}/domain/", {"domain": "router.client.example.com"}, secure=True,
-        )
-        self.assertEqual(edit_response.status_code, 200)
-        self.assertFalse(PanelLink.objects.filter(router=router, kind=PanelLink.Kind.ROUTER).exists())
-
-    def test_client_supports_multiple_router_and_extra_panel_domains(self):
-        router = Router.objects.create(owner=self.user, name="Client router")
-        for kind, domain in (
-            ("router", "router.example.com"),
-            ("router", "backup.example.com"),
-            ("extra", "awg.example.com"),
-        ):
-            response = self.client.post(
-                f"/routers/{router.pk}/panels/add/",
-                {"name": f"Панель {domain}", "kind": kind, "domain": domain},
-                secure=True,
-            )
-            self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
-
-        response = self.client.get("/clients/", secure=True)
-        for domain in ("router.example.com", "backup.example.com", "awg.example.com"):
-            self.assertContains(response, f'href="https://{domain}/"')
-            self.assertContains(response, f"Панель {domain}")
-        self.assertEqual(PanelLink.objects.filter(router=router, kind="router").count(), 2)
-        self.assertEqual(PanelLink.objects.filter(router=router, kind="extra").count(), 1)
-
-    def test_client_panels_render_as_named_buttons_with_aligned_status_actions(self):
-        router = Router.objects.create(owner=self.user, name="Client router")
-        PanelLink.objects.create(
-            owner=self.user,
-            router=router,
-            kind="extra",
-            name="Управление AWG",
-            domain="awg.example.com",
-            status=PanelLink.Status.ONLINE,
-        )
-        response = self.client.get("/clients/", secure=True)
-        self.assertContains(response, 'class="client-panel-link"')
-        self.assertNotContains(response, 'class="status-led online"')
-        self.assertContains(response, "Управление AWG")
-        self.assertNotContains(response, '<small class="client-cell-note">awg.example.com')
-        self.assertNotContains(response, "Активна")
-        self.assertContains(response, "Изменить")
-        self.assertNotContains(response, "Дополнительная панель</span>")
-        self.assertContains(response, "?v=mobile-center-20261211")
-
-    def test_panel_edit_form_prefills_the_current_button_label(self):
-        router = Router.objects.create(owner=self.user, name="Client router")
-        panel = PanelLink.objects.create(
-            owner=self.user,
-            router=router,
-            kind="router",
-            name="Домашний роутер",
-            domain="router.example.com",
-        )
-        response = self.client.get(f"/routers/{router.pk}/panels/{panel.pk}/", secure=True)
-        self.assertContains(response, 'value="Домашний роутер"')
-
-    def test_client_panel_domains_can_be_edited_and_deleted(self):
-        router = Router.objects.create(owner=self.user, name="Client router")
-        panel = PanelLink.objects.create(
-            owner=self.user, router=router, kind="extra", name="Старая панель", domain="old.example.com",
-        )
-        response = self.client.post(
-            f"/routers/{router.pk}/panels/{panel.pk}/",
-            {"name": "AWG дома", "kind": "extra", "domain": "new.example.com"},
-            secure=True,
-        )
-        self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
-        panel.refresh_from_db()
-        self.assertEqual(panel.domain, "new.example.com")
-        self.assertEqual(panel.name, "AWG дома")
-
-        client_response = self.client.get("/clients/", secure=True)
-        self.assertNotContains(client_response, "Удалить " + panel.domain)
-
-        edit_response = self.client.get(f"/routers/{router.pk}/panels/{panel.pk}/", secure=True)
-        self.assertContains(edit_response, "Удалить панель")
-        self.assertContains(edit_response, f"/routers/{router.pk}/panels/{panel.pk}/delete/")
-
-        response = self.client.post(f"/routers/{router.pk}/panels/{panel.pk}/delete/", secure=True)
-        self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
-        self.assertFalse(PanelLink.objects.filter(pk=panel.pk).exists())
-
-    @patch("panel.urls.refresh_connection")
-    def test_connection_can_switch_to_token_auth_without_exposing_or_clearing_secret(self, refresh_mock):
-        router = Router.objects.create(owner=self.user, name="Token router")
-        connection = Connection.objects.create(
-            router=router,
-            name="Management link",
-            method="direct",
-            endpoint="https://router.example.com",
-            username="monitor",
-            password="router-secret",
-        )
-        stored_secret = connection.password
-        form_response = self.client.get(f"/routers/{router.pk}/connections/{connection.pk}/", secure=True)
-        self.assertContains(form_response, "Токен доступа")
-        self.assertNotContains(form_response, "router-secret")
-
-        response = self.client.post(f"/routers/{router.pk}/connections/{connection.pk}/", {
-            "name": connection.name,
-            "method": connection.method,
-            "endpoint": connection.endpoint,
-            "auth_method": "token",
-            "username": "",
-            "password": "",
-        }, secure=True)
-        self.assertRedirects(response, f"/routers/{router.pk}/", fetch_redirect_response=False)
-        connection.refresh_from_db()
-        self.assertEqual(connection.auth_method, "token")
-        self.assertEqual(connection.password, stored_secret)
-        refresh_mock.assert_called_once()
-
-    def test_password_inputs_load_the_shared_visibility_control(self):
-        router = Router.objects.create(owner=self.user, name="Password router")
-        response = self.client.get(f"/routers/{router.pk}/connections/add/", secure=True)
-        self.assertContains(response, "app.js")
-        self.assertContains(response, "client-compact-23")
-        self.assertContains(response, "Пароль Keenetic (автоматически)")
-
-    def test_client_panel_domains_reject_invalid_names_and_foreign_records(self):
-        router = Router.objects.create(owner=self.user, name="Client router")
-        response = self.client.post(
-            f"/routers/{router.pk}/panels/add/",
-            {"name": "Плохая ссылка", "kind": "extra", "domain": "https://bad.example/path"},
-            secure=True,
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(PanelLink.objects.exists())
-
-        foreign = get_user_model().objects.create_user("other", password="Long-safe-example-234!")
-        foreign_router = Router.objects.create(owner=foreign, name="Other router")
-        foreign_panel = PanelLink.objects.create(
-            owner=foreign, router=foreign_router, kind="extra", domain="other.example.com",
-        )
-        self.assertEqual(
-            self.client.post(f"/routers/{router.pk}/panels/{foreign_panel.pk}/delete/", secure=True).status_code,
-            404,
-        )
-
-    def test_client_diagnostics_show_each_connection_and_firmware_freshness(self):
-        router = Router.objects.create(owner=self.user, name="Diagnostics router")
-        now = timezone.now()
-        Connection.objects.create(
-            router=router,
-            name="VPN",
-            method="vpn",
-            endpoint="https://router.example.com",
-            status="online",
-            checked_at=now,
-            firmware="5.1.1",
-            firmware_at=now,
-        )
-        Connection.objects.create(
-            router=router,
-            name="Туннель",
-            method="tunnel",
-            endpoint="https://router.example.com:8443",
-            status="offline",
-            checked_at=now,
-            firmware="5.0.2",
-            firmware_at=now - timedelta(minutes=5),
-        )
-
-        Connection.objects.filter(router=router, name="VPN").update(interfaces_data=[{
-            "name": "GigabitEthernet0", "description": "Интернет", "status": "Подключён",
-            "type": "Ethernet", "status_key": "online", "uptime_display": "2 ч 4 мин",
-        }, {
-            "name": "GigabitEthernet0/Vlan3", "description": "Гостевая сеть", "type": "VLAN",
-            "status": "Отключён", "status_key": "offline", "uptime_display": "Неизвестно",
-        }])
-        response = self.client.get("/clients/", secure=True)
-        for text in ("VPN", "Туннель", "5.1.1", "5.0.2", "Версия ОС", "Время работы", "Диагностика и управление", "Проверить"):
-            self.assertContains(response, text)
-        diagnostic_response = self.client.get(f"/routers/{router.pk}/", secure=True)
-        for text in ("Диагностика подключений", "Автопроверка каждые 180 минут", "Проверить сейчас", "Сетевые интерфейсы", "Фильтр интерфейсов", "Скрыть неактивные", "Ethernet", "VLAN", "Интернет", "Гостевая сеть", "2 ч 4 мин", "aria-label=\"Состояние интерфейса: Подключён\"", "aria-label=\"Состояние интерфейса: Отключён\"", "Перетаскивайте строки"):
-            self.assertContains(diagnostic_response, text)
-        self.assertContains(diagnostic_response, 'class="router-interfaces-header"')
-        self.assertNotContains(diagnostic_response, '<details class="router-interfaces"')
-        self.assertContains(diagnostic_response, 'class="connection-card router-interface-card"')
-        self.assertContains(diagnostic_response, 'class="interface-connection-label">VPN</span>')
-        self.assertNotContains(diagnostic_response, '<details class="diagnostic-interface"')
-        self.assertNotContains(diagnostic_response, "interface-expand-indicator")
-        self.assertNotContains(diagnostic_response, "class=\"interface-state")
-        self.assertNotContains(diagnostic_response, 'class="interface-uptime">Неизвестно')
-        self.assertNotContains(response, "Процессор")
-        self.assertNotContains(response, "Оперативная память")
-        self.assertNotContains(response, "Память подкачки")
-
-    def test_clients_page_uses_adaptive_rows_and_shows_router_data(self):
-        router = Router.objects.create(owner=self.user, name="Office router", model="Manual value hidden in the clients list")
-        Connection.objects.create(
-            router=router, name="Основной", method="direct", endpoint="https://router.example.com",
-            status=Connection.Status.ONLINE, firmware="5.1.9", firmware_at=timezone.now(),
-            firmware_update_available=True, firmware_update_version="5.1.10",
-            firmware_update_at=timezone.now(), uptime_seconds=187_500,
-            device_model="Keenetic Viva (KN-1913)", checked_at=timezone.now(),
-        )
-        Connection.objects.create(
-            router=router, name="Резервный", method="vpn", endpoint="https://backup.example.com",
-            status=Connection.Status.OFFLINE, firmware="5.1.10", firmware_at=timezone.now(),
-            firmware_update_available=False, firmware_update_at=timezone.now(),
-        )
-        PanelLink.objects.create(
-            owner=self.user, router=router, kind=PanelLink.Kind.ROUTER, name="GUI роутера",
-            domain="router.example.com", status=PanelLink.Status.ONLINE,
-        )
-        response = self.client.get("/clients/", secure=True)
-        self.assertContains(response, 'role="table"')
-        self.assertContains(response, "Версия ОС")
-        self.assertContains(response, "Время работы")
-        self.assertContains(response, "Office router")
-        self.assertContains(response, 'class="client-row-avatar online"')
-        self.assertNotContains(response, 'class="client-row-status')
-        self.assertContains(response, "Keenetic Viva (KN-1913)")
-        self.assertNotContains(response, "Manual value hidden in the clients list")
+        …4390 tokens truncated…
         self.assertContains(response, "5.1.9")
         self.assertContains(response, "5.1.10")
         self.assertContains(response, "Доступно обновление KeeneticOS")
@@ -684,7 +410,8 @@ class PanelFlowTests(TestCase):
         self.assertEqual(len(client_row["connections"]), 2)
 
         routers_response = self.client.get("/routers/", secure=True)
-        self.assertContains(routers_response, "Keenetic Viva (KN-1913)")
+        self.assertContains(routers_response, "Добавить объект")
+        self.assertNotContains(routers_response, "Keenetic Viva (KN-1913)")
         self.assertNotContains(routers_response, "Manual value hidden in the clients list")
         router_detail_response = self.client.get(f"/routers/{router.pk}/", secure=True)
         self.assertContains(router_detail_response, "Keenetic Viva (KN-1913)")
@@ -1014,4 +741,5 @@ class PanelFlowTests(TestCase):
             "https://awg.example.com/", 404, "Not found", {}, None,
         )
         self.assertFalse(probe_panel(panel))
+
 

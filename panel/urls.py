@@ -4,9 +4,10 @@ import json
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import path
+from django.urls import path, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from .forms import AccountPasswordForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm
@@ -157,23 +158,10 @@ def overview(request):
 
 @must_rotate
 def router_list(request):
-    routers = Router.objects.filter(owner=request.user).prefetch_related("connections").order_by("name")
-    router_rows = []
-    for router in routers:
-        model_connections = [connection for connection in router.connections.all() if connection.device_model]
-        latest_model_connection = max(
-            model_connections,
-            key=lambda connection: (
-                connection.checked_at is not None,
-                connection.checked_at.timestamp() if connection.checked_at else 0,
-            ),
-            default=None,
-        )
-        router_rows.append({
-            "router": router,
-            "device_model": latest_model_connection.device_model if latest_model_connection else "",
-        })
-    return render(request, "panel/routers.html", {"routers": router_rows})
+    return render(request, "panel/routers.html", {
+        "form": ConnectionForm(),
+        "modal_open": request.GET.get("open") == "1",
+    })
 
 
 @must_rotate
@@ -296,8 +284,26 @@ def panel_access_delete(request, pk, panel_pk):
 
 @must_rotate
 def router_add(request):
+    if request.method == "GET":
+        return redirect(f"{reverse('routers')}?open=1")
+
+    # The object-creation dialog creates a client router and its first RCI
+    # connection together. The legacy RouterForm path remains available for
+    # existing integrations that only submit a router name/domain.
+    if "endpoint" in request.POST:
+        form = ConnectionForm(request.POST)
+        if form.is_valid():
+            with transaction.atomic():
+                connection = form.save(commit=False)
+                router = Router.objects.create(owner=request.user, name=connection.name)
+                connection.router = router
+                connection.save()
+            refresh_connection(connection)
+            return redirect("clients")
+        return render(request, "panel/routers.html", {"form": form, "modal_open": True})
+
     form = RouterForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
+    if form.is_valid():
         router = form.save(commit=False)
         router.owner = request.user
         router.save()
@@ -312,7 +318,7 @@ def router_add(request):
                 },
             )
         return redirect("router", pk=router.pk)
-    return render(request, "panel/form.html", {"title": "Новый клиент · роутер", "form": form})
+    return render(request, "panel/routers.html", {"form": form, "modal_open": True})
 
 
 @must_rotate
@@ -366,6 +372,9 @@ def connection_edit(request, pk, connection_pk):
     form = ConnectionForm(request.POST or None, instance=connection)
     if request.method == "POST" and form.is_valid():
         connection = form.save()
+        if router.connections.order_by("pk").values_list("pk", flat=True).first() == connection.pk:
+            router.name = connection.name
+            router.save(update_fields=["name"])
         refresh_connection(connection)
         return redirect("router", pk=pk)
     return render(request, "panel/form.html", {"title": f"Подключение · {connection.name}", "form": form})
@@ -578,3 +587,4 @@ urlpatterns = [
     path("panels/edit/", panels_edit, name="panels_edit"),
     path("settings/", settings_view, name="settings"),
 ]
+

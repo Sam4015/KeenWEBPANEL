@@ -8,7 +8,7 @@
     <h1>Клиенты</h1>
     <p class="muted">Роутеры клиентов, их подключения и адреса панелей.</p>
   </div>
-  <a class="primary button-link" href="{% url 'router_add' %}">＋ Добавить клиента</a>
+  <a class="primary button-link" href="{% url 'routers' %}?open=1">＋ Добавить клиента</a>
 </section>
 
 {% if clients %}
@@ -113,7 +113,8 @@
   <div class="empty-icon">♙</div>
   <h3>Клиентов пока нет</h3>
   <p>Добавьте роутер клиента, затем укажите его CrazeDNS-домен.</p>
-  <a class="primary button-link" href="{% url 'router_add' %}">Добавить первого клиента</a>
+  <a class="primary button-link" href="{% url 'routers' %}?open=1">Добавить первого клиента</a>
 </div>
 {% endif %}
 {% endblock %}
+

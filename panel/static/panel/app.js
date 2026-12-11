@@ -2,6 +2,13 @@ document.querySelector("#theme-toggle")?.addEventListener("click",()=>{const roo
 document.querySelectorAll("input[pattern]").forEach(input=>{input.addEventListener("invalid",()=>{if(input.validity.patternMismatch)input.setCustomValidity("Введите домен без протокола, пути и порта.")});input.addEventListener("input",()=>input.setCustomValidity(""))});
 document.querySelectorAll('input[type="password"]').forEach(input=>{const wrapper=document.createElement("span");wrapper.className="password-field";input.parentNode.insertBefore(wrapper,input);wrapper.append(input);const toggle=document.createElement("button");toggle.type="button";toggle.className="password-toggle";toggle.textContent="Показать";toggle.setAttribute("aria-label","Показать пароль");toggle.setAttribute("aria-pressed","false");toggle.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();const visible=input.type==="password";input.type=visible?"text":"password";toggle.textContent=visible?"Скрыть":"Показать";toggle.setAttribute("aria-label",visible?"Скрыть пароль":"Показать пароль");toggle.setAttribute("aria-pressed",String(visible));input.focus()});wrapper.append(toggle)});
 
+const clientDialog=document.querySelector("#client-create-dialog");
+const openClientDialog=()=>{if(!clientDialog)return;if(typeof clientDialog.showModal==="function")clientDialog.showModal();else clientDialog.setAttribute("open","")};
+document.querySelector("[data-open-client-dialog]")?.addEventListener("click",openClientDialog);
+document.querySelectorAll("[data-close-client-dialog]").forEach(button=>button.addEventListener("click",()=>clientDialog?.close?.()));
+clientDialog?.addEventListener("click",event=>{if(event.target===clientDialog)clientDialog.close()});
+if(clientDialog?.dataset.autoOpen==="true")openClientDialog();
+
 document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
   const toggle=panel.querySelector("[data-hide-inactive-toggle]");
   const status=panel.querySelector("[data-interface-order-status]");
@@ -98,3 +105,4 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
     persistOrder();
   }));
 });
+
