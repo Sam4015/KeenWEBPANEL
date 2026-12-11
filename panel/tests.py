@@ -625,7 +625,7 @@ class PanelFlowTests(TestCase):
         self.assertNotContains(response, "Активна")
         self.assertContains(response, "Изменить")
         self.assertNotContains(response, "Дополнительная панель</span>")
-        self.assertContains(response, "?v=client-dialog-20261212-v6")
+        self.assertContains(response, "?v=firmware-status-20261212-v7")
 
     def test_panel_edit_form_prefills_the_current_button_label(self):
         router = Router.objects.create(owner=self.user, name="Client router")
@@ -699,7 +699,7 @@ class PanelFlowTests(TestCase):
         router = Router.objects.create(owner=self.user, name="Password router")
         response = self.client.get(f"/routers/{router.pk}/connections/add/", secure=True)
         self.assertContains(response, "app.js")
-        self.assertContains(response, "client-dialog-20261212-v6")
+        self.assertContains(response, "firmware-status-20261212-v7")
         self.assertContains(response, "Пароль Keenetic (автоматически)")
 
     def test_client_panel_domains_reject_invalid_names_and_foreign_records(self):
@@ -832,6 +832,8 @@ class PanelFlowTests(TestCase):
         self.assertContains(router_detail_response, "interface-groups-list")
         self.assertContains(router_detail_response, "KeeneticOS 5.1.9")
         self.assertContains(router_detail_response, "Проверить наличие обновлений")
+        self.assertContains(router_detail_response, "Доступна новая версия: 5.1.10")
+        self.assertContains(router_detail_response, "Вы используете последнюю версию")
         self.assertNotContains(router_detail_response, "Модель / имя сети")
         self.assertNotContains(router_detail_response, "Модель не указана")
 
@@ -889,6 +891,10 @@ class PanelFlowTests(TestCase):
         self.assertTrue(connection.firmware_update_available)
         self.assertEqual(connection.firmware_update_version, "5.1.10")
         self.assertIsNotNone(connection.firmware_update_at)
+        diagnostics = self.client.get(f"/routers/{router.pk}/", secure=True)
+        clients = self.client.get("/clients/", secure=True)
+        self.assertContains(diagnostics, "Доступна новая версия: 5.1.10")
+        self.assertContains(clients, "Доступна новая версия: 5.1.10")
 
     @patch("panel.urls.probe_firmware_update")
     def test_firmware_check_is_limited_to_router_owner(self, probe_mock):

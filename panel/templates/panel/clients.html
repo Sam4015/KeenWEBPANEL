@@ -59,12 +59,7 @@
           {% else %}
           <form method="post" action="{% url 'firmware_check' client.router.pk connection.pk %}" class="firmware-check-form">{% csrf_token %}<button class="firmware-check-button" type="submit">Проверить обновления</button></form>
           {% endif %}
-          {% if connection.firmware_update_available %}
-          <small class="firmware-update-label">Доступна новая версия{% if connection.firmware_update_version %}: {{ connection.firmware_update_version }}{% endif %}{% if connection.firmware_update_at %} · проверено {{ connection.firmware_update_at|date:"d.m H:i" }}{% endif %}</small>
-          {% elif connection.firmware_update_available == False %}
-          <small class="client-cell-note firmware-check-result">Вы используете последнюю версию{% if connection.firmware_update_at %} · проверено {{ connection.firmware_update_at|date:"d.m H:i" }}{% endif %}</small>
-          {% elif not connection.firmware_update_at %}<small class="client-cell-note firmware-check-result">Наличие обновлений не проверено</small>
-          {% else %}<small class="client-cell-note firmware-check-result">Не удалось определить наличие обновления · {{ connection.firmware_update_at|date:"d.m H:i" }}</small>{% endif %}
+          {% include "panel/firmware_update_status.html" %}
         </div>
         {% empty %}<span class="client-cell-empty">Нет данных прошивки</span>{% endfor %}
       </div>

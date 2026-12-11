@@ -191,6 +191,7 @@
 .interface-type-filter input{accent-color:var(--accent)}
 .detail-firmware>strong{display:block;font-weight:700}
 .detail-firmware form{margin-top:8px}
+.detail-firmware .firmware-check-result,.detail-firmware .firmware-update-label{display:block;margin-top:5px;font-size:10px;line-height:1.35}
 .firmware-check-button{min-height:29px;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text);font:inherit;font-size:10px;font-weight:700;cursor:pointer}
 .firmware-check-button:hover{border-color:var(--accent);color:var(--accent)}
 .client-cell-identity{text-align:center}

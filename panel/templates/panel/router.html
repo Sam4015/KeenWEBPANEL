@@ -21,6 +21,7 @@
           {% else %}
           <form method="post" action="{% url 'firmware_check' router.pk c.pk %}">{% csrf_token %}<input type="hidden" name="return_to" value="router"><button class="firmware-check-button" type="submit">Проверить наличие обновлений</button></form>
           {% endif %}
+          {% include "panel/firmware_update_status.html" with connection=c %}
         </div>
         <div><small>Время работы с перезагрузки</small><strong>{{ c.uptime_display }}</strong><small>{% if c.diagnostics_at %}Проверено {{ c.diagnostics_at|date:"d.m.Y H:i" }}{% else %}Время ещё не получено{% endif %}</small></div>
       </div>
