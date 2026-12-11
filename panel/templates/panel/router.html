@@ -2,7 +2,8 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block content %}
 <a class="back-link" href="{% url 'clients' %}">← Клиенты</a>
-<section class="page-head"><div><div class="eyebrow">РОУТЕР КЛИЕНТА</div><h1>{{ client_title }}</h1>{% if device_model %}<p class="muted">{{ device_model }} · Получена от роутера</p>{% endif %}</div><a class="primary button-link" href="{% url 'connection_add' router.pk %}">＋ Подключение</a></section>
+<section class="page-head"><div><div class="eyebrow">РОУТЕР КЛИЕНТА</div><h1>{{ client_title }}</h1>{% if device_model %}<p class="muted">{{ device_model }} · Получена от роутера</p>{% endif %}</div><a class="primary button-link" href="{% url 'connection_add' router.pk %}">＋ Добавить подключение</a></section>
+<form method="post" action="{% url 'router_delete' router.pk %}" class="form-card danger-form" onsubmit="return confirm('Удалить клиента «{{ client_title|escapejs }}», его подключения и панели? Это действие нельзя отменить.')"><div><strong>Удалить клиента</strong><p class="muted">Будут удалены подключения и панели этого клиента.</p></div>{% csrf_token %}<button class="danger-button" type="submit">Удалить клиента</button></form>
 <section>
   <div class="section-title"><h2>Диагностика подключений</h2><span class="muted">Автопроверка каждые 180 минут</span></div>
   <div class="grid router-connections-grid">

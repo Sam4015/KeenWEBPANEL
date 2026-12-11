@@ -79,7 +79,7 @@
             <small>С перезагрузки{% if connection.diagnostics_at %} · проверено {{ connection.diagnostics_at|date:"d.m H:i" }}{% endif %}</small>
           </div>
           <form method="post" action="{% url 'connection_check' client.router.pk connection.pk %}" class="client-check-form">
-            {% csrf_token %}<button class="client-check-button" type="submit" aria-label="Проверить подключение {{ connection.name }}">Проверить</button>
+            {% csrf_token %}<input type="hidden" name="return_to" value="clients"><button class="client-check-button" type="submit" aria-label="Принудительно обновить данные и время работы {{ connection.name }}">Проверить</button>
           </form>
         </div>
         {% empty %}

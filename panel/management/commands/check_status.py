@@ -383,7 +383,7 @@ def update_system_diagnostics(connection, data, checked_at):
 
 
 def refresh_connection(connection):
-    """Check a single connection immediately after its credentials are saved."""
+    """Force-refresh current Keenetic data for one saved connection."""
     now = timezone.now()
     online, version = probe_connection(connection)
     connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
@@ -395,15 +395,6 @@ def refresh_connection(connection):
         update_fields.extend(["firmware", "firmware_at"])
 
     if online:
-        update = probe_firmware_update(connection)
-        if update is not None:
-            connection.firmware_update_available = update["available"]
-            connection.firmware_update_version = update["version"]
-            connection.firmware_update_at = now
-            update_fields.extend([
-                "firmware_update_available", "firmware_update_version", "firmware_update_at",
-            ])
-
         try:
             opener = connection_opener(connection)
             with opener.open(_rci_url(connection, "/rci/show/version"), timeout=15) as response:

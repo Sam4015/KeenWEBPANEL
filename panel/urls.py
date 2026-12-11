@@ -243,6 +243,19 @@ def router_detail(request, pk):
 
 
 @must_rotate
+@require_POST
+def router_delete(request, pk):
+    router = get_object_or_404(Router, owner=request.user, pk=pk)
+    router_name = router.name
+    # PanelLink uses SET_NULL for router references; remove the client's links
+    # explicitly so deletion does not leave orphaned panels behind.
+    PanelLink.objects.filter(owner=request.user, router=router).delete()
+    router.delete()
+    messages.success(request, f"Клиент «{router_name}» и его данные удалены.")
+    return redirect("clients")
+
+
+@must_rotate
 def panel_access_add(request, pk):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
     form = PanelAccessForm(request.POST or None)
@@ -438,11 +451,26 @@ def connection_check(request, pk, connection_pk):
     connection = get_object_or_404(
         Connection, router__owner=request.user, router_id=pk, pk=connection_pk,
     )
-    refresh_connection(connection)
+    try:
+        # Manual check bypasses the scheduled interval and refreshes the current
+        # version, model, uptime, system data and network interfaces from RCI.
+        connection = refresh_connection(connection) or connection
+        connection.refresh_from_db()
+    except Exception:
+        connection.checked_at = timezone.now()
+        connection.diagnostic_message = "Проверка не завершена. Повторите попытку и проверьте доступ к веб-интерфейсу."
+        connection.save(update_fields=["checked_at", "diagnostic_message"])
+        messages.error(request, f"Не удалось обновить данные подключения «{connection.name}». Проверьте адрес и авторизацию.")
+        if request.POST.get("return_to") == "clients":
+            return redirect("clients")
+        return redirect("router", pk=pk)
     if connection.status == Connection.Status.ONLINE:
-        messages.success(request, f"Диагностика подключения «{connection.name}» обновлена.")
+        messages.success(request, f"Данные роутера «{connection.name}» и время работы обновлены.")
     else:
-        messages.warning(request, f"Подключение «{connection.name}» не ответило. Показан его текущий статус.")
+        detail = connection.diagnostic_message or "Роутер не ответил на проверку."
+        messages.warning(request, f"Не удалось получить свежие данные от «{connection.name}»: {detail}")
+    if request.POST.get("return_to") == "clients":
+        return redirect("clients")
     return redirect("router", pk=pk)
 
 
@@ -622,6 +650,7 @@ urlpatterns = [
     path("routers/", router_list, name="routers"),
     path("routers/add/", router_add, name="router_add"),
     path("routers/<int:pk>/", router_detail, name="router"),
+    path("routers/<int:pk>/delete/", router_delete, name="router_delete"),
     path("routers/<int:pk>/domain/", router_domain, name="router_domain"),
     path("routers/<int:pk>/panels/add/", panel_access_add, name="panel_access_add"),
     path("routers/<int:pk>/panels/<int:panel_pk>/", panel_access_edit, name="panel_access_edit"),

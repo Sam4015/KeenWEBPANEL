@@ -111,7 +111,7 @@ class PanelFlowTests(TestCase):
         )
 
         overview = self.client.get("/", secure=True)
-        self.assertContains(overview, 'href="/routers/"')
+        self.assertContains(overview, 'href="/routers/?open=1"')
         self.assertNotContains(overview, "Роутер клиента")
         self.assertNotContains(overview, "Открыть список роутеров")
         self.assertNotContains(overview, "Перейти к роутерам")
@@ -313,6 +313,31 @@ class PanelFlowTests(TestCase):
         connection.save(update_fields=["name"])
         response = self.client.get(f"/routers/{router.pk}/", secure=True)
         self.assertContains(response, "<h1>Renamed connection</h1>")
+
+    def test_client_can_be_deleted_from_diagnostics_with_post_confirmation_flow(self):
+        router = Router.objects.create(owner=self.user, name="Delete me")
+        connection = Connection.objects.create(
+            router=router, name="Primary", method="direct", endpoint="https://router.example.com",
+        )
+        panel = PanelLink.objects.create(
+            owner=self.user, router=router, kind=PanelLink.Kind.ROUTER, domain="router.example.com",
+        )
+        detail = self.client.get(f"/routers/{router.pk}/", secure=True)
+        self.assertContains(detail, "Удалить клиента")
+        self.assertContains(detail, "Это действие нельзя отменить")
+        self.assertContains(detail, "Добавить подключение")
+
+        response = self.client.post(f"/routers/{router.pk}/delete/", secure=True)
+        self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
+        self.assertFalse(Router.objects.filter(pk=router.pk).exists())
+        self.assertFalse(Connection.objects.filter(pk=connection.pk).exists())
+        self.assertFalse(PanelLink.objects.filter(pk=panel.pk).exists())
+
+        other_user = get_user_model().objects.create_user("other-admin", password="Long-safe-example-234!")
+        foreign_router = Router.objects.create(owner=other_user, name="Not mine")
+        denied = self.client.post(f"/routers/{foreign_router.pk}/delete/", secure=True)
+        self.assertEqual(denied.status_code, 404)
+        self.assertTrue(Router.objects.filter(pk=foreign_router.pk).exists())
 
     def test_interface_order_is_saved_per_authorized_connection(self):
         router = Router.objects.create(owner=self.user, name="Sortable router")
@@ -749,7 +774,7 @@ class PanelFlowTests(TestCase):
         self.assertContains(response, "Основной")
         self.assertContains(response, "Резервный")
         self.assertContains(response, "GUI роутера")
-        self.assertContains(response, "Проверить подключение Основной")
+        self.assertContains(response, "Принудительно обновить данные и время работы Основной")
         self.assertContains(response, "Проверить обновления")
         self.assertNotContains(response, "Подключений:")
         self.assertNotContains(response, "Прямой адрес")
@@ -904,7 +929,7 @@ class PanelFlowTests(TestCase):
         reboot_mock.assert_called_once()
 
     @patch("panel.urls.refresh_connection")
-    def test_connection_diagnostics_can_be_checked_on_demand(self, refresh_mock):
+    def test_client_uptime_check_forces_full_refresh_and_returns_to_clients(self, refresh_mock):
         router = Router.objects.create(owner=self.user, name="Manual check router")
         connection = Connection.objects.create(
             router=router, name="Primary", method="direct", endpoint="https://router.example.com",
@@ -912,18 +937,31 @@ class PanelFlowTests(TestCase):
 
         def mark_online(item):
             item.status = Connection.Status.ONLINE
+            item.firmware = "5.1.10"
+            item.device_model = "Keenetic Hopper (KN-3811)"
+            item.uptime_seconds = 93784
+            item.diagnostics_at = timezone.now()
+            item.interfaces_data = [{"name": "GigabitEthernet0", "type": "Ethernet"}]
             item.checked_at = timezone.now()
-            item.save(update_fields=["status", "checked_at"])
+            item.save(update_fields=[
+                "status", "firmware", "device_model", "uptime_seconds",
+                "diagnostics_at", "interfaces_data", "checked_at",
+            ])
             return item
 
         refresh_mock.side_effect = mark_online
         response = self.client.post(
-            f"/routers/{router.pk}/connections/{connection.pk}/check/", secure=True,
+            f"/routers/{router.pk}/connections/{connection.pk}/check/",
+            {"return_to": "clients"}, secure=True,
         )
-        self.assertRedirects(response, f"/routers/{router.pk}/", fetch_redirect_response=False)
+        self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
         refresh_mock.assert_called_once()
         connection.refresh_from_db()
         self.assertEqual(connection.status, Connection.Status.ONLINE)
+        self.assertEqual(connection.firmware, "5.1.10")
+        self.assertEqual(connection.device_model, "Keenetic Hopper (KN-3811)")
+        self.assertEqual(connection.uptime_seconds, 93784)
+        self.assertEqual(connection.interfaces_data[0]["name"], "GigabitEthernet0")
         self.assertIsNotNone(connection.checked_at)
         self.assertEqual(
             self.client.get(f"/routers/{router.pk}/connections/{connection.pk}/check/", secure=True).status_code,
