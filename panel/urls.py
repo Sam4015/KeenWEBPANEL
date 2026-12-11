@@ -161,12 +161,7 @@ def overview(request):
 
 @must_rotate
 def router_list(request):
-    form = ConnectionForm(initial={"method": Connection.Method.DIRECT})
-    form.fields["method"].widget = forms.HiddenInput()
-    return render(request, "panel/routers.html", {
-        "form": form,
-        "modal_open": True,
-    })
+    return render(request, "panel/routers.html", {"client_create_auto_open": True})
 
 
 @must_rotate
@@ -382,7 +377,7 @@ def router_add(request):
                     )
             return redirect("clients")
         form.fields["method"].widget = forms.HiddenInput()
-        return render(request, "panel/routers.html", {"form": form, "modal_open": True})
+        return render(request, "panel/routers.html", {"client_create_form": form, "client_create_auto_open": True})
 
     form = RouterForm(request.POST or None)
     if form.is_valid():
@@ -400,7 +395,7 @@ def router_add(request):
                 },
             )
         return redirect("router", pk=router.pk)
-    return render(request, "panel/routers.html", {"form": form, "modal_open": True})
+    return render(request, "panel/routers.html", {"client_create_form": form, "client_create_auto_open": True})
 
 
 @must_rotate
@@ -526,7 +521,16 @@ def interface_visibility(request, pk, connection_pk):
         payload = json.loads(request.body)
     except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({"error": "Некорректный формат данных."}, status=400)
-    hidden = payload.get("hidden_groups") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return JsonResponse({"error": "Некорректный формат данных."}, status=400)
+    if "hide_inactive" in payload:
+        hide_inactive = payload["hide_inactive"]
+        if not isinstance(hide_inactive, bool):
+            return JsonResponse({"error": "Некорректное состояние фильтра."}, status=400)
+        connection.hide_inactive_interfaces = hide_inactive
+        connection.save(update_fields=["hide_inactive_interfaces"])
+        return JsonResponse({"saved": True, "hide_inactive": hide_inactive})
+    hidden = payload.get("hidden_groups")
     if not isinstance(hidden, list) or len(hidden) > 100 or any(not isinstance(name, str) or len(name) > 100 for name in hidden):
         return JsonResponse({"error": "Некорректный список групп."}, status=400)
     available = {group["name"] for group in connection.interface_groups}

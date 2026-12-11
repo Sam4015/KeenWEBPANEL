@@ -5,7 +5,7 @@ document.querySelectorAll('input[type="password"]').forEach(input=>{const wrappe
 const clientDialog=document.querySelector("#client-create-dialog");
 const openClientDialog=()=>{if(!clientDialog)return;if(typeof clientDialog.showModal==="function")clientDialog.showModal();else clientDialog.setAttribute("open","")};
 document.querySelector("[data-open-client-dialog]")?.addEventListener("click",openClientDialog);
-document.querySelectorAll("[data-close-client-dialog]").forEach(button=>button.addEventListener("click",()=>clientDialog?.close?.()));
+document.querySelectorAll("[data-close-client-dialog]").forEach(button=>button.addEventListener("click",()=>{clientDialog?.close?.();const target=button.dataset.returnToOverview;if(target)window.location.assign(target)}));
 clientDialog?.addEventListener("click",event=>{if(event.target===clientDialog)clientDialog.close()});
 if(clientDialog?.dataset.autoOpen==="true")openClientDialog();
 
@@ -39,14 +39,22 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
       row.hidden=!showType||(hideInactive&&row.dataset.status==="offline");
     });
   };
-  const inactivePreferenceKey=visibilityEndpoint?`keenwebpanel:hide-inactive:${visibilityEndpoint}`:null;
-  let savedHideInactive=false;
-  try{savedHideInactive=inactivePreferenceKey?localStorage.getItem(inactivePreferenceKey)==="true":false}catch(error){}
-  setInactiveVisibility(savedHideInactive);
-  toggle?.addEventListener("click",()=>{
+  setInactiveVisibility(toggle?.getAttribute("aria-pressed")==="true");
+  toggle?.addEventListener("click",async()=>{
     const hideInactive=toggle.getAttribute("aria-pressed")!=="true";
+    const previous=toggle.getAttribute("aria-pressed")==="true";
     setInactiveVisibility(hideInactive);
-    try{if(inactivePreferenceKey)localStorage.setItem(inactivePreferenceKey,String(hideInactive))}catch(error){}
+    if(!visibilityEndpoint)return;
+    toggle.disabled=true;
+    if(status)status.textContent="Сохраняем настройку…";
+    try{
+      const response=await fetch(visibilityEndpoint,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":decodeURIComponent(csrf||"")},body:JSON.stringify({hide_inactive:hideInactive})});
+      if(!response.ok)throw new Error("save failed");
+      if(status)status.textContent="Настройка сохранена";
+    }catch(error){
+      setInactiveVisibility(previous);
+      if(status)status.textContent="Не удалось сохранить настройку";
+    }finally{toggle.disabled=false}
   });
   typeFilterToggle?.addEventListener("click",()=>{
     const expanded=typeFilterToggle.getAttribute("aria-expanded")!=="true";

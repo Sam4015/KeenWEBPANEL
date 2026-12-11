@@ -111,7 +111,9 @@ class PanelFlowTests(TestCase):
         )
 
         overview = self.client.get("/", secure=True)
-        self.assertContains(overview, 'href="/routers/?open=1"')
+        self.assertContains(overview, 'data-open-client-dialog')
+        self.assertContains(overview, 'id="client-create-dialog"')
+        self.assertContains(overview, 'data-return-to-overview="/"')
         self.assertNotContains(overview, "Роутер клиента")
         self.assertNotContains(overview, "Открыть список роутеров")
         self.assertNotContains(overview, "Перейти к роутерам")
@@ -121,7 +123,7 @@ class PanelFlowTests(TestCase):
         self.assertContains(routers, "Создать клиента")
         self.assertContains(routers, 'data-auto-open="true"')
         self.assertNotContains(routers, "Подключение клиента")
-        self.assertNotContains(routers, "data-open-client-dialog")
+        self.assertContains(routers, "data-open-client-dialog")
         self.assertNotContains(routers, "Роутер клиента")
         self.assertNotContains(routers, "5.1.10")
 
@@ -619,7 +621,7 @@ class PanelFlowTests(TestCase):
         self.assertNotContains(response, "Активна")
         self.assertContains(response, "Изменить")
         self.assertNotContains(response, "Дополнительная панель</span>")
-        self.assertContains(response, "?v=client-dialog-20261212-v4")
+        self.assertContains(response, "?v=client-dialog-20261212-v5")
 
     def test_panel_edit_form_prefills_the_current_button_label(self):
         router = Router.objects.create(owner=self.user, name="Client router")
@@ -693,7 +695,7 @@ class PanelFlowTests(TestCase):
         router = Router.objects.create(owner=self.user, name="Password router")
         response = self.client.get(f"/routers/{router.pk}/connections/add/", secure=True)
         self.assertContains(response, "app.js")
-        self.assertContains(response, "client-dialog-20261212-v4")
+        self.assertContains(response, "client-dialog-20261212-v5")
         self.assertContains(response, "Пароль Keenetic (автоматически)")
 
     def test_client_panel_domains_reject_invalid_names_and_foreign_records(self):
@@ -852,6 +854,18 @@ class PanelFlowTests(TestCase):
         self.assertEqual(invalid.status_code, 409)
         malformed = self.client.post(endpoint, data="[]", content_type="application/json", secure=True)
         self.assertEqual(malformed.status_code, 400)
+        saved_toggle = self.client.post(endpoint, data=json.dumps({"hide_inactive": True}), content_type="application/json", secure=True)
+        self.assertEqual(saved_toggle.status_code, 200)
+        connection.refresh_from_db()
+        self.assertTrue(connection.hide_inactive_interfaces)
+        page = self.client.get(f"/routers/{router.pk}/", secure=True)
+        self.assertContains(page, 'data-hide-inactive-toggle aria-pressed="true">Показать все')
+        saved_toggle = self.client.post(endpoint, data=json.dumps({"hide_inactive": False}), content_type="application/json", secure=True)
+        self.assertEqual(saved_toggle.status_code, 200)
+        connection.refresh_from_db()
+        self.assertFalse(connection.hide_inactive_interfaces)
+        invalid_toggle = self.client.post(endpoint, data=json.dumps({"hide_inactive": "yes"}), content_type="application/json", secure=True)
+        self.assertEqual(invalid_toggle.status_code, 400)
 
     @patch("panel.urls.probe_firmware_update", return_value={"available": True, "version": "5.1.10"})
     @patch("panel.urls.request_firmware_update")

@@ -83,6 +83,7 @@ class Connection(models.Model):
     interfaces_at = models.DateTimeField(null=True, blank=True)
     interface_order = models.JSONField(default=list, blank=True)
     hidden_interface_groups = models.JSONField(default=list, blank=True)
+    hide_inactive_interfaces = models.BooleanField(default=False)
 
     @property
     def interface_groups(self):

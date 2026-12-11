@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Keenetic{% endblock %} · Keenetic</title>
-<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=client-dialog-20261212-v4">
+<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=client-dialog-20261212-v5">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){}</script>
 </head>
 <body>
@@ -15,7 +15,7 @@
     <div class="sidebar-label">Управление</div>
     <nav class="side-nav" aria-label="Основная навигация">
       <a class="{% if request.resolver_match.url_name == 'overview' %}active{% endif %}" href="{% url 'overview' %}"><span class="nav-icon">⌂</span>Обзор</a>
-      <a class="{% if request.resolver_match.url_name == 'routers' or request.resolver_match.url_name == 'router_add' %}active{% endif %}" href="{% url 'routers' %}?open=1"><span class="nav-icon">＋</span>Добавить объект</a>
+      <button class="nav-modal-button" type="button" data-open-client-dialog><span class="nav-icon">＋</span>Добавить объект</button>
       <a class="{% if request.resolver_match.url_name == 'clients' or request.resolver_match.url_name == 'router' or request.resolver_match.url_name == 'connection_add' or request.resolver_match.url_name == 'connection_edit' or request.resolver_match.url_name == 'panel_access_add' or request.resolver_match.url_name == 'panel_access_edit' or request.resolver_match.url_name == 'panel_access_delete' %}active{% endif %}" href="{% url 'clients' %}"><span class="nav-icon">♙</span>Клиенты</a>
       <a class="{% if request.resolver_match.url_name == 'settings' or request.resolver_match.url_name == 'change_password' %}active{% endif %}" href="{% url 'settings' %}"><span class="nav-icon">⚙</span>Настройки</a>
     </nav>
@@ -33,6 +33,19 @@
 {% if messages %}{% for message in messages %}<div class="notice">{{ message }}</div>{% endfor %}{% endif %}
 {% block content %}{% endblock %}
 </main>
-{% if user.is_authenticated %}</div><nav class="mobile-nav" aria-label="Основная навигация"><a class="{% if request.resolver_match.url_name == 'overview' %}active{% endif %}" href="{% url 'overview' %}"><span>⌂</span>Обзор</a><a class="{% if request.resolver_match.url_name == 'routers' or request.resolver_match.url_name == 'router_add' %}active{% endif %}" href="{% url 'routers' %}?open=1"><span>＋</span>Добавить объект</a><a class="{% if request.resolver_match.url_name == 'clients' or request.resolver_match.url_name == 'router' or request.resolver_match.url_name == 'connection_add' or request.resolver_match.url_name == 'connection_edit' or request.resolver_match.url_name == 'panel_access_add' or request.resolver_match.url_name == 'panel_access_edit' or request.resolver_match.url_name == 'panel_access_delete' %}active{% endif %}" href="{% url 'clients' %}"><span>♙</span>Клиенты</a><a class="{% if request.resolver_match.url_name == 'settings' or request.resolver_match.url_name == 'change_password' %}active{% endif %}" href="{% url 'settings' %}"><span>⚙</span>Настройки</a></nav></div>{% endif %}
-<script src="{% static 'panel/app.js' %}?v=client-dialog-20261212-v4" defer></script>
+{% if user.is_authenticated %}</div><nav class="mobile-nav" aria-label="Основная навигация"><a class="{% if request.resolver_match.url_name == 'overview' %}active{% endif %}" href="{% url 'overview' %}"><span>⌂</span>Обзор</a><button class="nav-modal-button" type="button" data-open-client-dialog><span>＋</span>Добавить объект</button><a class="{% if request.resolver_match.url_name == 'clients' or request.resolver_match.url_name == 'router' or request.resolver_match.url_name == 'connection_add' or request.resolver_match.url_name == 'connection_edit' or request.resolver_match.url_name == 'panel_access_add' or request.resolver_match.url_name == 'panel_access_edit' or request.resolver_match.url_name == 'panel_access_delete' %}active{% endif %}" href="{% url 'clients' %}"><span>♙</span>Клиенты</a><a class="{% if request.resolver_match.url_name == 'settings' or request.resolver_match.url_name == 'change_password' %}active{% endif %}" href="{% url 'settings' %}"><span>⚙</span>Настройки</a></nav></div>{% endif %}
+{% if user.is_authenticated %}
+<dialog class="client-create-dialog" id="client-create-dialog" aria-labelledby="client-dialog-title" data-auto-open="{{ client_create_auto_open|yesno:'true,false' }}">
+  <div class="client-dialog-head">
+    <div><div class="eyebrow">НОВЫЙ КЛИЕНТ</div><h2 id="client-dialog-title">Данные подключения</h2></div>
+    <button class="dialog-close" type="button" aria-label="Закрыть окно" data-close-client-dialog data-return-to-overview="{% url 'overview' %}">×</button>
+  </div>
+  <form method="post" action="{% url 'router_add' %}" class="form-card client-create-form">
+    {% csrf_token %}
+    {{ client_create_form.as_p }}
+    <div class="client-dialog-actions"><button class="secondary" type="button" data-close-client-dialog>Отмена</button><button class="primary" type="submit">Создать клиента</button></div>
+  </form>
+</dialog>
+{% endif %}
+<script src="{% static 'panel/app.js' %}?v=client-dialog-20261212-v5" defer></script>
 </body></html>

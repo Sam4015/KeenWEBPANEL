@@ -1,17 +1,5 @@
 {% extends "panel/base.html" %}
 {% block title %}Добавить объект{% endblock %}
 {% block crumb %}Добавить объект{% endblock %}
-{% block content %}
-<dialog class="client-create-dialog" id="client-create-dialog" aria-labelledby="client-dialog-title" data-auto-open="{{ modal_open|yesno:'true,false' }}">
-  <div class="client-dialog-head">
-    <div><div class="eyebrow">НОВЫЙ КЛИЕНТ</div><h2 id="client-dialog-title">Данные подключения</h2></div>
-    <button class="dialog-close" type="button" aria-label="Закрыть окно" data-close-client-dialog>×</button>
-  </div>
-  <form method="post" action="{% url 'router_add' %}" class="form-card client-create-form">
-    {% csrf_token %}
-    {{ form.as_p }}
-    <div class="client-dialog-actions"><button class="secondary" type="button" data-close-client-dialog>Отмена</button><button class="primary" type="submit">Создать клиента</button></div>
-  </form>
-</dialog>
-{% endblock %}
+{% block content %}{% endblock %}
 

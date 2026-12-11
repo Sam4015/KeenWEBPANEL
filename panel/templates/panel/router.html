@@ -28,7 +28,7 @@
     <article class="connection-card router-interface-card">
       <div class="router-interfaces" data-interface-panel data-save-order-url="{% url 'interface_order' router.pk c.pk %}" data-save-interface-visibility-url="{% url 'interface_visibility' router.pk c.pk %}">
         <div class="router-interfaces-header"><strong>Сетевые интерфейсы</strong><span class="interface-connection-label">{{ c.name }}</span><small>{% if c.interfaces_data %}<span class="interface-count">{{ c.interfaces_data|length }}</span>{% else %}Данные не получены{% endif %}</small>
-          {% if c.interface_groups %}<div class="interface-tool-buttons"><button class="interface-filter-toggle" type="button" data-hide-inactive-toggle aria-pressed="false">Скрыть неактивные</button><button class="interface-filter-toggle" type="button" data-interface-type-filter-toggle aria-controls="interface-type-filter-{{ c.pk }}" aria-expanded="false">Фильтр интерфейсов</button></div>{% endif %}
+          {% if c.interface_groups %}<div class="interface-tool-buttons"><button class="interface-filter-toggle" type="button" data-hide-inactive-toggle aria-pressed="{{ c.hide_inactive_interfaces|yesno:'true,false' }}">{% if c.hide_inactive_interfaces %}Показать все{% else %}Скрыть неактивные{% endif %}</button><button class="interface-filter-toggle" type="button" data-interface-type-filter-toggle aria-controls="interface-type-filter-{{ c.pk }}" aria-expanded="false">Фильтр интерфейсов</button></div>{% endif %}
         </div>
         {% if c.interface_groups %}
         <div class="diagnostic-interface-tools"><small class="interface-order-status" data-interface-order-status aria-live="polite">Перетаскивайте строки, чтобы изменить порядок</small></div>
