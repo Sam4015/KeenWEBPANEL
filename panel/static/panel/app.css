@@ -334,3 +334,31 @@
   .client-row .client-row-actions{gap:0;row-gap:0}
   .client-row .client-row-actions>.client-open-link{margin-top:0}
 }
+
+/* Center all client-card content consistently on phones and tablets. */
+@media(max-width:850px){
+  .client-row>.client-cell[data-label="Модель"]{
+    grid-column:1/-1;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+  }
+  .client-row .client-connection-row{
+    grid-template-columns:minmax(0,1fr);
+    justify-content:center;
+    justify-items:center;
+    gap:6px;
+    width:100%;
+    text-align:center;
+  }
+  .client-row .client-connection-info{
+    width:100%;
+    justify-items:center;
+    text-align:center;
+  }
+  .client-row .client-check-form{justify-self:center}
+  .client-row .client-check-button{display:block;margin-inline:auto}
+  .client-row .client-row-actions{align-items:center;text-align:center}
+}
