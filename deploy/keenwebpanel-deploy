@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+if [[ $# -ne 1 || ! "$1" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Ожидается полный SHA коммита." >&2
+    exit 64
+fi
+
+SOURCE_REF="$1"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+curl --fail --location --silent --show-error \
+    "https://raw.githubusercontent.com/Sam4015/KeenWEBPANEL/${SOURCE_REF}/scripts/update.sh" \
+    -o "$TMP_DIR/update.sh"
+bash "$TMP_DIR/update.sh" --source-ref "$SOURCE_REF"
