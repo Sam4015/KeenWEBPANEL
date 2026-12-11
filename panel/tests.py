@@ -129,6 +129,25 @@ class PanelFlowTests(TestCase):
 
     @patch("panel.urls.refresh_connection")
     def test_add_object_creates_client_and_first_connection(self, refresh_mock):
+        def fill_router_data(connection):
+            connection.status = Connection.Status.ONLINE
+            connection.firmware = "5.1.10"
+            connection.device_model = "Keenetic Hopper (KN-3811)"
+            connection.uptime_seconds = 3600
+            connection.diagnostics_at = timezone.now()
+            connection.interfaces_data = [{
+                "type": "Ethernet",
+                "name": "GigabitEthernet0",
+                "status": "Подключён",
+            }]
+            connection.interfaces_at = timezone.now()
+            connection.save(update_fields=[
+                "status", "firmware", "device_model", "uptime_seconds",
+                "diagnostics_at", "interfaces_data", "interfaces_at",
+            ])
+            return connection
+
+        refresh_mock.side_effect = fill_router_data
         response = self.client.post("/routers/add/", {
             "name": "Тестовый клиент",
             "method": Connection.Method.DIRECT,
@@ -136,7 +155,7 @@ class PanelFlowTests(TestCase):
             "auth_method": Connection.AuthMethod.DIGEST,
             "username": "admin",
             "password": "example-only-password",
-        }, secure=True)
+        }, secure=True, follow=True)
 
         self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
         router = Router.objects.get(owner=self.user, name="Тестовый клиент")
@@ -144,8 +163,34 @@ class PanelFlowTests(TestCase):
         self.assertEqual(connection.name, "Тестовый клиент")
         self.assertEqual(connection.endpoint, "https://router.example.com")
         self.assertFalse(PanelLink.objects.filter(router=router).exists())
+        self.assertEqual(connection.status, Connection.Status.ONLINE)
+        self.assertEqual(connection.firmware, "5.1.10")
+        self.assertEqual(connection.device_model, "Keenetic Hopper (KN-3811)")
+        self.assertEqual(connection.uptime_seconds, 3600)
+        self.assertEqual(connection.interfaces_data[0]["name"], "GigabitEthernet0")
         refresh_mock.assert_called_once_with(connection)
-        self.assertContains(self.client.get("/clients/", secure=True), "Тестовый клиент")
+        self.assertContains(response, "Тестовый клиент")
+        self.assertContains(response, "Клиент добавлен, проверка роутера завершена")
+        self.assertContains(response, "KeeneticOS 5.1.10")
+        self.assertContains(response, "интерфейсов: 1")
+
+    @patch("panel.urls.refresh_connection", side_effect=RuntimeError("internal probe failure"))
+    def test_client_creation_is_preserved_if_initial_router_check_fails(self, refresh_mock):
+        response = self.client.post("/routers/add/", {
+            "name": "Проверка позже",
+            "method": Connection.Method.DIRECT,
+            "endpoint": "https://router.example.com",
+            "auth_method": Connection.AuthMethod.DIGEST,
+            "username": "admin",
+            "password": "example-only-password",
+        }, secure=True, follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        connection = Connection.objects.get(router__owner=self.user, router__name="Проверка позже")
+        self.assertEqual(connection.status, Connection.Status.UNKNOWN)
+        self.assertIn("Первичная проверка не завершилась", connection.diagnostic_message)
+        self.assertContains(response, "Клиент добавлен, но автоматическая проверка не завершилась")
+        refresh_mock.assert_called_once_with(connection)
 
     def test_overview_distributes_router_status_firmware_uptime_and_model(self):
         now = timezone.now()

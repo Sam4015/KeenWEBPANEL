@@ -298,7 +298,42 @@ def router_add(request):
                 router = Router.objects.create(owner=request.user, name=connection.name)
                 connection.router = router
                 connection.save()
-            refresh_connection(connection)
+            try:
+                connection = refresh_connection(connection) or connection
+            except Exception:
+                # The client and its first connection are already committed;
+                # a network or parser failure must not turn a successful save
+                # into an error page or lose the newly created client.
+                connection.status = Connection.Status.UNKNOWN
+                connection.checked_at = timezone.now()
+                connection.diagnostic_message = "Первичная проверка не завершилась. Запустите её вручную."
+                connection.save(update_fields=["status", "checked_at", "diagnostic_message"])
+                messages.warning(
+                    request,
+                    "Клиент добавлен, но автоматическая проверка не завершилась. "
+                    "Откройте диагностику и запустите проверку ещё раз.",
+                )
+            else:
+                connection.refresh_from_db()
+                if connection.status == Connection.Status.ONLINE:
+                    details = []
+                    if connection.firmware:
+                        details.append(f"KeeneticOS {connection.firmware}")
+                    if connection.device_model:
+                        details.append(connection.device_model)
+                    if connection.interfaces_at:
+                        details.append(f"интерфейсов: {len(connection.interfaces_data or [])}")
+                    summary = ", ".join(details)
+                    message = "Клиент добавлен, проверка роутера завершена."
+                    if summary:
+                        message += f" Получено: {summary}."
+                    messages.success(request, message)
+                else:
+                    messages.warning(
+                        request,
+                        "Клиент добавлен, но роутер не ответил на первую проверку. "
+                        "Проверьте HTTPS-адрес, способ авторизации и доступность веб-интерфейса.",
+                    )
             return redirect("clients")
         return render(request, "panel/routers.html", {"form": form, "modal_open": True})
 
