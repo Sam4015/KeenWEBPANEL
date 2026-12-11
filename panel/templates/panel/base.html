@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Keenetic{% endblock %} · Keenetic</title>
-<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=ui-repair-20261212-v2">
+<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=ui-repair-20261212-v3">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){}</script>
 </head>
 <body>
@@ -34,6 +34,5 @@
 {% block content %}{% endblock %}
 </main>
 {% if user.is_authenticated %}</div><nav class="mobile-nav" aria-label="Основная навигация"><a class="{% if request.resolver_match.url_name == 'overview' %}active{% endif %}" href="{% url 'overview' %}"><span>⌂</span>Обзор</a><a class="{% if request.resolver_match.url_name == 'routers' or request.resolver_match.url_name == 'router_add' %}active{% endif %}" href="{% url 'routers' %}"><span>＋</span>Добавить объект</a><a class="{% if request.resolver_match.url_name == 'clients' or request.resolver_match.url_name == 'router' or request.resolver_match.url_name == 'connection_add' or request.resolver_match.url_name == 'connection_edit' or request.resolver_match.url_name == 'panel_access_add' or request.resolver_match.url_name == 'panel_access_edit' or request.resolver_match.url_name == 'panel_access_delete' %}active{% endif %}" href="{% url 'clients' %}"><span>♙</span>Клиенты</a><a class="{% if request.resolver_match.url_name == 'settings' or request.resolver_match.url_name == 'change_password' %}active{% endif %}" href="{% url 'settings' %}"><span>⚙</span>Настройки</a></nav></div>{% endif %}
-<script src="{% static 'panel/app.js' %}?v=ui-repair-20261212-v2" defer></script>
+<script src="{% static 'panel/app.js' %}?v=ui-repair-20261212-v3" defer></script>
 </body></html>
-
