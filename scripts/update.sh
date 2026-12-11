@@ -7,6 +7,21 @@ SERVICE_USER="$(systemctl show --property=User --value "$SERVICE_UNIT" 2>/dev/nu
 [[ -n "$SERVICE_USER" ]] || SERVICE_USER="root"
 SERVICE_GROUP="$(systemctl show --property=Group --value "$SERVICE_UNIT" 2>/dev/null || true)"
 [[ -n "$SERVICE_GROUP" ]] || SERVICE_GROUP="$SERVICE_USER"
+SERVICE_EXEC_START="$(systemctl show --property=ExecStart --value "$SERVICE_UNIT" 2>/dev/null || true)"
+SERVICE_EXEC_PATH="$(sed -n 's/.*path=\([^ ;]*\).*/\1/p' <<< "$SERVICE_EXEC_START")"
+VENV_DIR="${KEENETIC_VENV_DIR:-}"
+if [[ -z "$VENV_DIR" && "$SERVICE_EXEC_PATH" == */bin/* ]]; then
+    VENV_DIR="${SERVICE_EXEC_PATH%/bin/*}"
+fi
+if [[ -z "$VENV_DIR" || ! -x "$VENV_DIR/bin/python" ]]; then
+    VENV_DIR=""
+    for candidate in "$APP_DIR/.venv" "$APP_DIR/venv"; do
+        if [[ -x "$candidate/bin/python" && -x "$candidate/bin/pip" ]]; then
+            VENV_DIR="$candidate"
+            break
+        fi
+    done
+fi
 SERVICE_WORKDIR="$(systemctl show --property=WorkingDirectory --value "$SERVICE_UNIT" 2>/dev/null || true)"
 ENVIRONMENT_FILES="$(systemctl show --property=EnvironmentFiles --value "$SERVICE_UNIT" 2>/dev/null || true)"
 APP_DIR="${KEENETIC_APP_DIR:-${SERVICE_WORKDIR:-/opt/keenetic-webpanel}}"
@@ -63,7 +78,7 @@ restore_backup() {
 
     install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$APP_DIR/staticfiles"
     chown -R "$SERVICE_USER:$SERVICE_GROUP" "$APP_DIR/staticfiles"
-    run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
+    run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
     chown -R root:root "$APP_DIR/staticfiles"
     find "$APP_DIR/staticfiles" -type d -exec chmod 0755 {} +
     find "$APP_DIR/staticfiles" -type f -exec chmod 0644 {} +
@@ -108,7 +123,7 @@ for command in curl tar python3 runuser systemctl; do
     }
 done
 
-for path in "$APP_DIR/manage.py" "$APP_DIR/.venv/bin/pip" "$APP_DIR/.venv/bin/python" "$ENV_FILE"; do
+for path in "$APP_DIR/manage.py" "$VENV_DIR/bin/pip" "$VENV_DIR/bin/python" "$ENV_FILE"; do
     [[ -e "$path" ]] || {
         echo "Не найдена обязательная часть установленной панели: $path" >&2
         exit 1
@@ -166,7 +181,7 @@ tar -C "$TMP_DIR/source" --exclude='.git' --exclude='.venv' \
     --exclude='staticfiles' --exclude='*.sqlite3*' -cf - . | tar -C "$APP_DIR" -xf -
 chown -R root:root "$APP_DIR"
 
-"$APP_DIR/.venv/bin/pip" install --upgrade -r "$APP_DIR/requirements.txt"
+"$VENV_DIR/bin/pip" install --upgrade -r "$APP_DIR/requirements.txt"
 
 set -a
 # shellcheck disable=SC1090
@@ -175,9 +190,9 @@ set +a
 
 install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$APP_DIR/staticfiles"
 chown -R "$SERVICE_USER:$SERVICE_GROUP" "$APP_DIR/staticfiles"
-run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" migrate --noinput
-run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
-run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" check
+run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" migrate --noinput
+run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
+run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" check
 
 chown -R root:root "$APP_DIR/staticfiles"
 find "$APP_DIR/staticfiles" -type d -exec chmod 0755 {} +
