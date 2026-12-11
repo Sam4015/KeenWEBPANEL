@@ -31,7 +31,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Validate deployment shell scripts
-        run: bash -n scripts/update.sh scripts/provision-github-deploy.sh deploy/keenwebpanel-ssh-command deploy/keenwebpanel-deploy
+        run: |
+          for script in scripts/update.sh scripts/provision-github-deploy.sh deploy/keenwebpanel-ssh-command deploy/keenwebpanel-deploy; do
+            bash -n "$script"
+          done
       - name: Check Django configuration
         run: python manage.py check
       - name: Run test suite
@@ -69,3 +72,4 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             "$DEPLOY_USER@$DEPLOY_HOST" "deploy $GITHUB_SHA"
+
