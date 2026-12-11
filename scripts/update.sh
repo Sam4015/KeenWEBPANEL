@@ -7,6 +7,12 @@ SERVICE_USER="$(systemctl show --property=User --value "$SERVICE_UNIT" 2>/dev/nu
 [[ -n "$SERVICE_USER" ]] || SERVICE_USER="root"
 SERVICE_GROUP="$(systemctl show --property=Group --value "$SERVICE_UNIT" 2>/dev/null || true)"
 [[ -n "$SERVICE_GROUP" ]] || SERVICE_GROUP="$SERVICE_USER"
+SERVICE_WORKDIR="$(systemctl show --property=WorkingDirectory --value "$SERVICE_UNIT" 2>/dev/null || true)"
+ENVIRONMENT_FILES="$(systemctl show --property=EnvironmentFiles --value "$SERVICE_UNIT" 2>/dev/null || true)"
+APP_DIR="${KEENETIC_APP_DIR:-${SERVICE_WORKDIR:-/opt/keenetic-webpanel}}"
+ENV_FILE="${KEENETIC_ENV_FILE:-${ENVIRONMENT_FILES%% *}}"
+ENV_FILE="${ENV_FILE#-}"
+[[ -n "$ENV_FILE" ]] || ENV_FILE="/etc/keenetic-webpanel.env"
 SERVICE_EXEC_START="$(systemctl show --property=ExecStart --value "$SERVICE_UNIT" 2>/dev/null || true)"
 SERVICE_EXEC_PATH="$(sed -n 's/.*path=\([^ ;]*\).*/\1/p' <<< "$SERVICE_EXEC_START")"
 VENV_DIR="${KEENETIC_VENV_DIR:-}"
@@ -22,12 +28,10 @@ if [[ -z "$VENV_DIR" || ! -x "$VENV_DIR/bin/python" ]]; then
         fi
     done
 fi
-SERVICE_WORKDIR="$(systemctl show --property=WorkingDirectory --value "$SERVICE_UNIT" 2>/dev/null || true)"
-ENVIRONMENT_FILES="$(systemctl show --property=EnvironmentFiles --value "$SERVICE_UNIT" 2>/dev/null || true)"
-APP_DIR="${KEENETIC_APP_DIR:-${SERVICE_WORKDIR:-/opt/keenetic-webpanel}}"
-ENV_FILE="${KEENETIC_ENV_FILE:-${ENVIRONMENT_FILES%% *}}"
-ENV_FILE="${ENV_FILE#-}"
-[[ -n "$ENV_FILE" ]] || ENV_FILE="/etc/keenetic-webpanel.env"
+[[ -n "$VENV_DIR" ]] || {
+    echo "Не удалось определить Python-окружение из systemd-службы или каталога приложения." >&2
+    exit 1
+}
 BACKUP_ROOT="/var/backups/keenetic-webpanel"
 DATABASE_FILE=""
 BACKUP_DIR=""
