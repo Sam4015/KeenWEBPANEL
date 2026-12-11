@@ -3,7 +3,10 @@ set -Eeuo pipefail
 umask 077
 
 SERVICE_UNIT="keenetic-panel.service"
-SERVICE_USER="keenetic-webpanel"
+SERVICE_USER="$(systemctl show --property=User --value "$SERVICE_UNIT" 2>/dev/null || true)"
+[[ -n "$SERVICE_USER" ]] || SERVICE_USER="root"
+SERVICE_GROUP="$(systemctl show --property=Group --value "$SERVICE_UNIT" 2>/dev/null || true)"
+[[ -n "$SERVICE_GROUP" ]] || SERVICE_GROUP="$SERVICE_USER"
 SERVICE_WORKDIR="$(systemctl show --property=WorkingDirectory --value "$SERVICE_UNIT" 2>/dev/null || true)"
 ENVIRONMENT_FILES="$(systemctl show --property=EnvironmentFiles --value "$SERVICE_UNIT" 2>/dev/null || true)"
 APP_DIR="${KEENETIC_APP_DIR:-${SERVICE_WORKDIR:-/opt/keenetic-webpanel}}"
@@ -26,7 +29,11 @@ stop_panel_units() {
 
 start_panel_units() {
     systemctl start keenetic-panel.service
-    systemctl start keenetic-check-status.timer keenetic-check-panels.timer
+    for unit in keenetic-check-status.timer keenetic-check-panels.timer; do
+        if systemctl cat "$unit" >/dev/null 2>&1; then
+            systemctl start "$unit"
+        fi
+    done
 }
 
 run_as_app() {
@@ -46,7 +53,7 @@ restore_backup() {
 
     rm -f "${DATABASE_FILE}"*
     cp -a "$BACKUP_DIR/$(basename "$DATABASE_FILE")"* "$(dirname "$DATABASE_FILE")/"
-    chown "$SERVICE_USER:$SERVICE_USER" "${DATABASE_FILE}"*
+    chown "$SERVICE_USER:$SERVICE_GROUP" "${DATABASE_FILE}"*
     chown root:root "$APP_DIR"
 
     set -a
@@ -54,8 +61,8 @@ restore_backup() {
     . "$ENV_FILE"
     set +a
 
-    install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0755 "$APP_DIR/staticfiles"
-    chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/staticfiles"
+    install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$APP_DIR/staticfiles"
+    chown -R "$SERVICE_USER:$SERVICE_GROUP" "$APP_DIR/staticfiles"
     run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
     chown -R root:root "$APP_DIR/staticfiles"
     find "$APP_DIR/staticfiles" -type d -exec chmod 0755 {} +
@@ -166,8 +173,8 @@ set -a
 . "$ENV_FILE"
 set +a
 
-install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0755 "$APP_DIR/staticfiles"
-chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/staticfiles"
+install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$APP_DIR/staticfiles"
+chown -R "$SERVICE_USER:$SERVICE_GROUP" "$APP_DIR/staticfiles"
 run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" migrate --noinput
 run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
 run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" check
