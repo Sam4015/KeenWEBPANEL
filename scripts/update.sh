@@ -2,11 +2,16 @@
 set -Eeuo pipefail
 umask 077
 
-APP_DIR="/opt/keenetic-webpanel"
-DATA_DIR="/var/lib/keenetic-webpanel"
-ENV_FILE="/etc/keenetic-webpanel.env"
+SERVICE_UNIT="keenetic-panel.service"
 SERVICE_USER="keenetic-webpanel"
+SERVICE_WORKDIR="$(systemctl show --property=WorkingDirectory --value "$SERVICE_UNIT" 2>/dev/null || true)"
+ENVIRONMENT_FILES="$(systemctl show --property=EnvironmentFiles --value "$SERVICE_UNIT" 2>/dev/null || true)"
+APP_DIR="${KEENETIC_APP_DIR:-${SERVICE_WORKDIR:-/opt/keenetic-webpanel}}"
+ENV_FILE="${KEENETIC_ENV_FILE:-${ENVIRONMENT_FILES%% *}}"
+ENV_FILE="${ENV_FILE#-}"
+[[ -n "$ENV_FILE" ]] || ENV_FILE="/etc/keenetic-webpanel.env"
 BACKUP_ROOT="/var/backups/keenetic-webpanel"
+DATABASE_FILE=""
 BACKUP_DIR=""
 TMP_DIR="$(mktemp -d)"
 BACKUP_READY=0
@@ -27,8 +32,8 @@ start_panel_units() {
 run_as_app() {
     runuser -u "$SERVICE_USER" -- env \
         KEENETIC_SECRET_KEY="$KEENETIC_SECRET_KEY" \
-        KEENETIC_HOSTS="$KEENETIC_HOSTS" \
-        KEENETIC_DATABASE="$KEENETIC_DATABASE" "$@"
+        KEENETIC_HOSTS="${KEENETIC_HOSTS:-localhost,127.0.0.1}" \
+        KEENETIC_DATABASE="$DATABASE_FILE" "$@"
 }
 
 restore_backup() {
@@ -39,9 +44,9 @@ restore_backup() {
         ! -name '.venv' ! -name 'staticfiles' -exec rm -rf -- {} +
     tar -xzf "$BACKUP_DIR/app-source.tar.gz" -C "$APP_DIR"
 
-    rm -f "$DATA_DIR"/data.sqlite3*
-    cp -a "$BACKUP_DIR"/data.sqlite3* "$DATA_DIR/"
-    chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"/data.sqlite3*
+    rm -f "${DATABASE_FILE}"*
+    cp -a "$BACKUP_DIR/$(basename "$DATABASE_FILE")"* "$(dirname "$DATABASE_FILE")/"
+    chown "$SERVICE_USER:$SERVICE_USER" "${DATABASE_FILE}"*
     chown root:root "$APP_DIR"
 
     set -a
@@ -96,13 +101,23 @@ for command in curl tar python3 runuser systemctl; do
     }
 done
 
-for path in "$APP_DIR/manage.py" "$APP_DIR/.venv/bin/pip" "$APP_DIR/.venv/bin/python" \
-            "$DATA_DIR/data.sqlite3" "$ENV_FILE"; do
+for path in "$APP_DIR/manage.py" "$APP_DIR/.venv/bin/pip" "$APP_DIR/.venv/bin/python" "$ENV_FILE"; do
     [[ -e "$path" ]] || {
         echo "Не найдена обязательная часть установленной панели: $path" >&2
         exit 1
     }
 done
+
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+DATABASE_FILE="${KEENETIC_DATABASE:-$APP_DIR/data.sqlite3}"
+[[ "$DATABASE_FILE" == /* ]] || DATABASE_FILE="$APP_DIR/$DATABASE_FILE"
+[[ -f "$DATABASE_FILE" ]] || {
+    echo "Не найдена база данных панели: $DATABASE_FILE" >&2
+    exit 1
+}
 
 id -u "$SERVICE_USER" >/dev/null 2>&1 || {
     echo "Системный пользователь $SERVICE_USER не найден." >&2
@@ -133,7 +148,7 @@ UNITS_STOPPED=1
 tar -C "$APP_DIR" \
     --exclude='./.venv' --exclude='./staticfiles' --exclude='./*.sqlite3*' \
     -czf "$BACKUP_DIR/app-source.tar.gz" .
-cp -a "$DATA_DIR"/data.sqlite3* "$BACKUP_DIR/"
+cp -a "${DATABASE_FILE}"* "$BACKUP_DIR/"
 cp -a "$ENV_FILE" "$BACKUP_DIR/"
 BACKUP_READY=1
 UPDATE_STARTED=1
