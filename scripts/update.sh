@@ -66,11 +66,10 @@ restore_backup() {
     echo "Восстанавливаю предыдущую версию из $BACKUP_DIR"
     stop_panel_units
 
-    find "$APP_DIR" -mindepth 1 -maxdepth 1 \
-        ! -name '.venv' ! -name 'staticfiles' -exec rm -rf -- {} +
     tar -xzf "$BACKUP_DIR/app-source.tar.gz" -C "$APP_DIR"
 
     rm -f "${DATABASE_FILE}"*
+    mkdir -p "$(dirname "$DATABASE_FILE")"
     cp -a "$BACKUP_DIR/$(basename "$DATABASE_FILE")"* "$(dirname "$DATABASE_FILE")/"
     chown "$SERVICE_USER:$SERVICE_GROUP" "${DATABASE_FILE}"*
     chown root:root "$APP_DIR"
@@ -179,8 +178,6 @@ cp -a "$ENV_FILE" "$BACKUP_DIR/"
 BACKUP_READY=1
 UPDATE_STARTED=1
 
-find "$APP_DIR" -mindepth 1 -maxdepth 1 \
-    ! -name '.venv' ! -name 'staticfiles' -exec rm -rf -- {} +
 tar -C "$TMP_DIR/source" --exclude='.git' --exclude='.venv' \
     --exclude='staticfiles' --exclude='*.sqlite3*' -cf - . | tar -C "$APP_DIR" -xf -
 chown -R root:root "$APP_DIR"
