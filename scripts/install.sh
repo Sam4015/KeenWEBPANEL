@@ -178,9 +178,13 @@ systemctl enable --now keenetic-panel.service keenetic-check-status.timer keenet
 systemctl reload nginx
 
 echo
-echo "Создайте администратора панели. Пароль вводится скрыто и не записывается установщиком в файл."
-run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" createsuperuser
+echo "Создаётся начальная учётная запись панели: admin / admin."
+echo "При первом входе панель потребует сменить пароль до доступа к разделам."
+run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" shell -c \
+    'from django.contrib.auth import get_user_model; User=get_user_model(); user=User.objects.create_superuser("admin", password="admin"); user.must_change_password=True; user.save(update_fields=["must_change_password"])'
 systemctl restart keenetic-panel.service
 echo
 echo "Готово: https://$DOMAIN"
+echo "Первый вход: логин admin, пароль admin. Сразу задайте новый пароль."
 echo "Добавьте клиентов и адреса роутеров в панели. Перед этим проверьте, что DNS A-запись домена указывает на этот VPS."
+
