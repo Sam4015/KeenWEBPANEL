@@ -11,6 +11,7 @@ BACKUP_DIR=""
 TMP_DIR="$(mktemp -d)"
 BACKUP_READY=0
 UPDATE_STARTED=0
+UNITS_STOPPED=0
 
 stop_panel_units() {
     systemctl stop keenetic-check-status.timer keenetic-check-panels.timer 2>/dev/null || true
@@ -72,7 +73,7 @@ on_exit() {
             if (( restore_rc != 0 )); then
                 echo "Автоматический откат не завершился. Резервная копия: $BACKUP_DIR" >&2
             fi
-        elif (( BACKUP_READY == 1 )); then
+        elif (( UNITS_STOPPED == 1 )); then
             start_panel_units >/dev/null 2>&1 || true
         fi
         echo "Резервная копия: $BACKUP_DIR" >&2
@@ -127,6 +128,7 @@ for path in "$TMP_DIR/source/manage.py" "$TMP_DIR/source/requirements.txt" "$TMP
 done
 
 stop_panel_units
+UNITS_STOPPED=1
 
 tar -C "$APP_DIR" \
     --exclude='./.venv' --exclude='./staticfiles' --exclude='./*.sqlite3*' \
