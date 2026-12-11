@@ -28,6 +28,20 @@ class RouterForm(forms.ModelForm):
         return value
 
 
+class RouterNameForm(forms.ModelForm):
+    class Meta:
+        model = Router
+        fields = ["name"]
+        labels = {"name": "Название клиента"}
+        widgets = {"name": forms.TextInput(attrs={"maxlength": 100, "autocomplete": "off"})}
+
+    def clean_name(self):
+        value = self.cleaned_data["name"].strip()
+        if not value:
+            raise forms.ValidationError("Укажите название клиента.")
+        return value
+
+
 class RouterDomainForm(forms.Form):
     domain = forms.CharField(
         label="CrazeDNS-домен роутера",

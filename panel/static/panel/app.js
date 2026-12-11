@@ -9,6 +9,11 @@ document.querySelectorAll("[data-close-client-dialog]").forEach(button=>button.a
 clientDialog?.addEventListener("click",event=>{if(event.target===clientDialog)clientDialog.close()});
 if(clientDialog?.dataset.autoOpen==="true")openClientDialog();
 
+const renameDialog=document.querySelector("#client-rename-dialog");
+document.querySelector("[data-open-router-rename-dialog]")?.addEventListener("click",()=>renameDialog?.showModal?.());
+document.querySelectorAll("[data-close-router-rename-dialog]").forEach(button=>button.addEventListener("click",()=>renameDialog?.close?.()));
+renameDialog?.addEventListener("click",event=>{if(event.target===renameDialog)renameDialog.close()});
+
 document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
   const toggle=panel.querySelector("[data-hide-inactive-toggle]");
   const status=panel.querySelector("[data-interface-order-status]");
@@ -19,6 +24,13 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
   const interfaceRows=groupList?[...groupList.querySelectorAll(":scope > .diagnostic-interface")]:[];
   const typeFilter=panel.querySelector("[data-interface-type-filter]");
   const typeFilterToggle=panel.querySelector("[data-interface-type-filter-toggle]");
+  const setInactiveVisibility=hideInactive=>{
+    if(!toggle)return;
+    toggle.setAttribute("aria-pressed",String(hideInactive));
+    toggle.textContent=hideInactive?"Показать все":"Скрыть неактивные";
+    panel.classList.toggle("hide-inactive",hideInactive);
+    applyVisibility();
+  };
   const applyVisibility=()=>{
     const hideInactive=toggle?.getAttribute("aria-pressed")==="true";
     interfaceRows.forEach(row=>{
@@ -27,12 +39,14 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
       row.hidden=!showType||(hideInactive&&row.dataset.status==="offline");
     });
   };
-  if(toggle)toggle.addEventListener("click",()=>{
+  const inactivePreferenceKey=visibilityEndpoint?`keenwebpanel:hide-inactive:${visibilityEndpoint}`:null;
+  let savedHideInactive=false;
+  try{savedHideInactive=inactivePreferenceKey?localStorage.getItem(inactivePreferenceKey)==="true":false}catch(error){}
+  setInactiveVisibility(savedHideInactive);
+  toggle?.addEventListener("click",()=>{
     const hideInactive=toggle.getAttribute("aria-pressed")!=="true";
-    toggle.setAttribute("aria-pressed",String(hideInactive));
-    toggle.textContent=hideInactive?"Показать все":"Скрыть неактивные";
-    panel.classList.toggle("hide-inactive",hideInactive);
-    applyVisibility();
+    setInactiveVisibility(hideInactive);
+    try{if(inactivePreferenceKey)localStorage.setItem(inactivePreferenceKey,String(hideInactive))}catch(error){}
   });
   typeFilterToggle?.addEventListener("click",()=>{
     const expanded=typeFilterToggle.getAttribute("aria-expanded")!=="true";

@@ -2,20 +2,6 @@
 {% block title %}Добавить объект{% endblock %}
 {% block crumb %}Добавить объект{% endblock %}
 {% block content %}
-<section class="page-head add-object-head">
-  <div>
-    <div class="eyebrow">УПРАВЛЕНИЕ СЕТЬЮ</div>
-    <h1>Добавить объект</h1>
-    <p class="muted">Добавьте клиента и укажите подключение к его роутеру. После сохранения клиент появится во вкладке «Клиенты».</p>
-  </div>
-  <button class="primary button-link" type="button" data-open-client-dialog>＋ Добавить объект</button>
-</section>
-
-<section class="add-object-note">
-  <span class="add-object-note-icon" aria-hidden="true">⌁</span>
-  <div><h2>Подключение клиента</h2><p>Заполните адрес веб-интерфейса роутера и данные RCI. Название подключения станет названием клиента. Дополнительные панели добавляются отдельно и не заменяют адрес подключения.</p></div>
-</section>
-
 <dialog class="client-create-dialog" id="client-create-dialog" aria-labelledby="client-dialog-title" data-auto-open="{{ modal_open|yesno:'true,false' }}">
   <div class="client-dialog-head">
     <div><div class="eyebrow">НОВЫЙ КЛИЕНТ</div><h2 id="client-dialog-title">Данные подключения</h2></div>

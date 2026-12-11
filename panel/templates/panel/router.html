@@ -2,8 +2,11 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block content %}
 <a class="back-link" href="{% url 'clients' %}">← Клиенты</a>
-<section class="page-head"><div><div class="eyebrow">РОУТЕР КЛИЕНТА</div><h1>{{ client_title }}</h1>{% if device_model %}<p class="muted">{{ device_model }} · Получена от роутера</p>{% endif %}</div><a class="primary button-link" href="{% url 'connection_add' router.pk %}">＋ Добавить подключение</a></section>
-<form method="post" action="{% url 'router_delete' router.pk %}" class="form-card danger-form" onsubmit="return confirm('Удалить клиента «{{ client_title|escapejs }}», его подключения и панели? Это действие нельзя отменить.')"><div><strong>Удалить клиента</strong><p class="muted">Будут удалены подключения и панели этого клиента.</p></div>{% csrf_token %}<button class="danger-button" type="submit">Удалить клиента</button></form>
+<section class="page-head"><div><div class="eyebrow">РОУТЕР КЛИЕНТА</div><h1>{{ client_title }}</h1>{% if device_model %}<p class="muted">{{ device_model }} · Получена от роутера</p>{% endif %}</div><button class="secondary button-link" type="button" data-open-router-rename-dialog>Изменить название</button></section>
+<dialog class="client-rename-dialog" id="client-rename-dialog" aria-labelledby="client-rename-title">
+  <div class="client-dialog-head"><h2 id="client-rename-title">Название клиента</h2><button class="dialog-close" type="button" aria-label="Закрыть окно" data-close-router-rename-dialog>×</button></div>
+  <form method="post" action="{% url 'router_rename' router.pk %}" class="form-card client-rename-form">{% csrf_token %}<label for="client-name-input">Название клиента</label><input id="client-name-input" name="name" type="text" value="{{ client_title }}" maxlength="100" required autocomplete="off"><div class="client-dialog-actions"><button class="secondary" type="button" data-close-router-rename-dialog>Отмена</button><button class="primary" type="submit">Сохранить</button></div></form>
+</dialog>
 <section>
   <div class="section-title"><h2>Диагностика подключений</h2><span class="muted">Автопроверка каждые 180 минут</span></div>
   <div class="grid router-connections-grid">
@@ -38,4 +41,5 @@
   </div>
 </section>
 <section class="router-panels"><div class="section-title"><h2>Адреса панелей</h2><a class="secondary button-link" href="{% url 'panel_access_add' router.pk %}">＋ Добавить адрес</a></div><div class="grid">{% for panel in panels %}<article class="panel-card"><div class="panel-info">{% if panel.name and panel.name != panel.get_kind_display %}<strong>{{ panel.name }}</strong>{% endif %}<strong><a href="https://{{ panel.domain }}/" target="_blank" rel="noopener noreferrer">{{ panel.domain }}</a></strong><p class="panel-state {{ panel.status }}"><i class="status-led {{ panel.status }}"></i>{{ panel.get_status_display }}{% if panel.checked_at %} · {{ panel.checked_at|date:"d.m.Y H:i" }}{% endif %}</p></div><a class="client-manage" href="{% url 'panel_access_edit' router.pk panel.pk %}">Изменить</a></article>{% empty %}<div class="empty-state"><h3>Адреса панелей не добавлены</h3><p>Добавьте домен роутера или дополнительной панели.</p></div>{% endfor %}</div></section>
+<form method="post" action="{% url 'router_delete' router.pk %}" class="router-delete-footer" onsubmit="return confirm('Удалить клиента «{{ client_title|escapejs }}», его подключения и панели? Это действие нельзя отменить.')">{% csrf_token %}<button class="danger-button router-delete-button" type="submit">Удалить клиента</button></form>
 {% endblock %}

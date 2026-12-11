@@ -118,9 +118,10 @@ class PanelFlowTests(TestCase):
 
         routers = self.client.get("/routers/", secure=True)
         self.assertEqual(routers.status_code, 200)
-        self.assertContains(routers, "Добавить объект")
         self.assertContains(routers, "Создать клиента")
-        self.assertContains(routers, 'data-auto-open="false"')
+        self.assertContains(routers, 'data-auto-open="true"')
+        self.assertNotContains(routers, "Подключение клиента")
+        self.assertNotContains(routers, "data-open-client-dialog")
         self.assertNotContains(routers, "Роутер клиента")
         self.assertNotContains(routers, "5.1.10")
 
@@ -325,7 +326,9 @@ class PanelFlowTests(TestCase):
         detail = self.client.get(f"/routers/{router.pk}/", secure=True)
         self.assertContains(detail, "Удалить клиента")
         self.assertContains(detail, "Это действие нельзя отменить")
-        self.assertContains(detail, "Добавить подключение")
+        self.assertContains(detail, "Изменить название")
+        self.assertNotContains(detail, "＋ Добавить подключение")
+        self.assertGreater(detail.content.find(b"router-delete-footer"), detail.content.find(b"router-panels"))
 
         response = self.client.post(f"/routers/{router.pk}/delete/", secure=True)
         self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
@@ -338,6 +341,33 @@ class PanelFlowTests(TestCase):
         denied = self.client.post(f"/routers/{foreign_router.pk}/delete/", secure=True)
         self.assertEqual(denied.status_code, 404)
         self.assertTrue(Router.objects.filter(pk=foreign_router.pk).exists())
+
+    def test_client_rename_is_synchronized_to_primary_connection_and_client_list(self):
+        router = Router.objects.create(owner=self.user, name="Old client name")
+        primary = Connection.objects.create(
+            router=router, name="Old client name", method="direct", endpoint="https://router.example.com",
+        )
+        backup = Connection.objects.create(
+            router=router, name="Backup channel", method="vpn", endpoint="https://backup.example.com",
+        )
+
+        response = self.client.post(
+            f"/routers/{router.pk}/rename/", {"name": "New client name"}, secure=True,
+        )
+        self.assertRedirects(response, f"/routers/{router.pk}/", fetch_redirect_response=False)
+        router.refresh_from_db()
+        primary.refresh_from_db()
+        backup.refresh_from_db()
+        self.assertEqual(router.name, "New client name")
+        self.assertEqual(primary.name, "New client name")
+        self.assertEqual(backup.name, "Backup channel")
+        self.assertContains(self.client.get("/clients/", secure=True), "New client name")
+        self.assertContains(self.client.get(f"/routers/{router.pk}/", secure=True), "New client name")
+
+        invalid = self.client.post(f"/routers/{router.pk}/rename/", {"name": "   "}, secure=True)
+        self.assertRedirects(invalid, f"/routers/{router.pk}/", fetch_redirect_response=False)
+        router.refresh_from_db()
+        self.assertEqual(router.name, "New client name")
 
     def test_interface_order_is_saved_per_authorized_connection(self):
         router = Router.objects.create(owner=self.user, name="Sortable router")
@@ -755,6 +785,7 @@ class PanelFlowTests(TestCase):
         )
         response = self.client.get("/clients/", secure=True)
         self.assertContains(response, 'role="table"')
+        self.assertNotContains(response, "Добавить клиента")
         self.assertContains(response, "Версия ОС")
         self.assertContains(response, "Время работы")
         self.assertContains(response, "Office router")

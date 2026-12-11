@@ -13,7 +13,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
-from .forms import AccountPasswordForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm
+from .forms import AccountPasswordForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm, RouterNameForm
 from .management.commands.check_status import (
     probe_firmware_update,
     refresh_connection,
@@ -165,7 +165,7 @@ def router_list(request):
     form.fields["method"].widget = forms.HiddenInput()
     return render(request, "panel/routers.html", {
         "form": form,
-        "modal_open": request.GET.get("open") == "1",
+        "modal_open": True,
     })
 
 
@@ -253,6 +253,23 @@ def router_delete(request, pk):
     router.delete()
     messages.success(request, f"Клиент «{router_name}» и его данные удалены.")
     return redirect("clients")
+
+
+@must_rotate
+@require_POST
+def router_rename(request, pk):
+    router = get_object_or_404(Router, owner=request.user, pk=pk)
+    form = RouterNameForm(request.POST, instance=router)
+    if not form.is_valid():
+        messages.error(request, "Введите название клиента длиной от 1 до 100 символов.")
+        return redirect("router", pk=pk)
+    router = form.save()
+    primary_connection = router.connections.order_by("pk").first()
+    if primary_connection and primary_connection.name != router.name:
+        primary_connection.name = router.name
+        primary_connection.save(update_fields=["name"])
+    messages.success(request, f"Название клиента изменено на «{router.name}».")
+    return redirect("router", pk=pk)
 
 
 @must_rotate
@@ -651,6 +668,7 @@ urlpatterns = [
     path("routers/add/", router_add, name="router_add"),
     path("routers/<int:pk>/", router_detail, name="router"),
     path("routers/<int:pk>/delete/", router_delete, name="router_delete"),
+    path("routers/<int:pk>/rename/", router_rename, name="router_rename"),
     path("routers/<int:pk>/domain/", router_domain, name="router_domain"),
     path("routers/<int:pk>/panels/add/", panel_access_add, name="panel_access_add"),
     path("routers/<int:pk>/panels/<int:panel_pk>/", panel_access_edit, name="panel_access_edit"),
