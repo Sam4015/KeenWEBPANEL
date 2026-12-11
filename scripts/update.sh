@@ -2,6 +2,25 @@
 set -Eeuo pipefail
 umask 077
 
+SOURCE_REF="main"
+while (($#)); do
+    case "$1" in
+        --source-ref)
+            [[ $# -ge 2 ]] || { echo "Не указана версия исходников." >&2; exit 2; }
+            SOURCE_REF="$2"
+            shift 2
+            ;;
+        *)
+            echo "Неизвестный параметр: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+if [[ "$SOURCE_REF" != "main" && ! "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Версия исходников должна быть main или полным SHA коммита." >&2
+    exit 2
+fi
+
 SERVICE_UNIT="keenetic-panel.service"
 SERVICE_USER="$(systemctl show --property=User --value "$SERVICE_UNIT" 2>/dev/null || true)"
 [[ -n "$SERVICE_USER" ]] || SERVICE_USER="root"
@@ -155,9 +174,14 @@ mkdir -p "$BACKUP_ROOT"
 BACKUP_DIR="$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -m 0700 "$BACKUP_DIR"
 
-echo "Скачиваю последнюю версию из Sam4015/KeenWEBPANEL..."
+echo "Скачиваю версию $SOURCE_REF из Sam4015/KeenWEBPANEL..."
+if [[ "$SOURCE_REF" == "main" ]]; then
+    SOURCE_ARCHIVE_URL="https://github.com/Sam4015/KeenWEBPANEL/archive/refs/heads/main.tar.gz"
+else
+    SOURCE_ARCHIVE_URL="https://github.com/Sam4015/KeenWEBPANEL/archive/${SOURCE_REF}.tar.gz"
+fi
 curl --fail --location --silent --show-error \
-    "https://github.com/Sam4015/KeenWEBPANEL/archive/refs/heads/main.tar.gz" \
+    "$SOURCE_ARCHIVE_URL" \
     -o "$TMP_DIR/source.tar.gz"
 mkdir "$TMP_DIR/source"
 tar -xzf "$TMP_DIR/source.tar.gz" -C "$TMP_DIR/source" --strip-components=1
