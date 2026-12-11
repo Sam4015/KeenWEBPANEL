@@ -114,6 +114,9 @@ class PanelFlowTests(TestCase):
         self.assertContains(overview, 'data-open-client-dialog')
         self.assertContains(overview, 'id="client-create-dialog"')
         self.assertContains(overview, 'data-return-to-overview="/"')
+        self.assertNotContains(overview, "Авторизация RCI")
+        self.assertNotContains(overview, "HTTPS-адрес именно веб-интерфейса")
+        self.assertNotContains(overview, "У каждого подключения свой адрес")
         self.assertNotContains(overview, "Роутер клиента")
         self.assertNotContains(overview, "Открыть список роутеров")
         self.assertNotContains(overview, "Перейти к роутерам")
@@ -165,6 +168,7 @@ class PanelFlowTests(TestCase):
         self.assertEqual(connection.name, "Тестовый клиент")
         self.assertEqual(connection.endpoint, "https://router.example.com")
         self.assertEqual(connection.method, Connection.Method.DIRECT)
+        self.assertEqual(connection.auth_method, Connection.AuthMethod.DIGEST)
         panel = PanelLink.objects.get(router=router)
         self.assertEqual(panel.kind, PanelLink.Kind.ROUTER)
         self.assertEqual(panel.name, "KeenUI")
@@ -621,7 +625,7 @@ class PanelFlowTests(TestCase):
         self.assertNotContains(response, "Активна")
         self.assertContains(response, "Изменить")
         self.assertNotContains(response, "Дополнительная панель</span>")
-        self.assertContains(response, "?v=client-dialog-20261212-v5")
+        self.assertContains(response, "?v=client-dialog-20261212-v6")
 
     def test_panel_edit_form_prefills_the_current_button_label(self):
         router = Router.objects.create(owner=self.user, name="Client router")
@@ -695,7 +699,7 @@ class PanelFlowTests(TestCase):
         router = Router.objects.create(owner=self.user, name="Password router")
         response = self.client.get(f"/routers/{router.pk}/connections/add/", secure=True)
         self.assertContains(response, "app.js")
-        self.assertContains(response, "client-dialog-20261212-v5")
+        self.assertContains(response, "client-dialog-20261212-v6")
         self.assertContains(response, "Пароль Keenetic (автоматически)")
 
     def test_client_panel_domains_reject_invalid_names_and_foreign_records(self):

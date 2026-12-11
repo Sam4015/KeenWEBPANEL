@@ -100,17 +100,18 @@ class ConnectionForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self._existing_secret = self.instance.password if self.instance.pk else ""
         self.fields["password"].label = "Пароль или токен доступа"
-        self.fields["auth_method"].choices = [
-            (Connection.AuthMethod.DIGEST, "Пароль Keenetic (автоматически)"),
-            (Connection.AuthMethod.TOKEN, "Токен доступа"),
-        ]
-        self.fields["password"].help_text = (
-            "У каждого подключения свой адрес и способ авторизации. Парольный режим проверяет RCI "
-            "и для совместимых старых прошивок автоматически пробует Digest. Если конкретный роутер "
-            "требует токен, выберите «Токен доступа». Версия ОС считывается с каждого устройства. "
-            "После сохранения подключение проверяется сразу. Секрет шифруется; при редактировании "
-            "оставьте поле пустым, чтобы сохранить текущий."
-        )
+        if "auth_method" in self.fields:
+            self.fields["auth_method"].choices = [
+                (Connection.AuthMethod.DIGEST, "Пароль Keenetic (автоматически)"),
+                (Connection.AuthMethod.TOKEN, "Токен доступа"),
+            ]
+            self.fields["password"].help_text = (
+                "У каждого подключения свой адрес и способ авторизации. Парольный режим проверяет RCI "
+                "и для совместимых старых прошивок автоматически пробует Digest. Если конкретный роутер "
+                "требует токен, выберите «Токен доступа». Версия ОС считывается с каждого устройства. "
+                "После сохранения подключение проверяется сразу. Секрет шифруется; при редактировании "
+                "оставьте поле пустым, чтобы сохранить текущий."
+            )
 
     class Meta:
         model = Connection
@@ -141,6 +142,19 @@ class ConnectionForm(forms.ModelForm):
             instance.save()
             self.save_m2m()
         return instance
+
+
+class ClientCreateForm(ConnectionForm):
+    class Meta(ConnectionForm.Meta):
+        fields = ["name", "method", "endpoint", "username", "password"]
+        help_texts = {}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.instance.pk:
+            self.instance.auth_method = Connection.AuthMethod.DIGEST
+        for field in ("endpoint", "username", "password"):
+            self.fields[field].help_text = ""
 
 
 class PanelForm(forms.Form):

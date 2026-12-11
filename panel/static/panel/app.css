@@ -369,7 +369,8 @@
 .add-object-note-icon{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:12px;background:color-mix(in srgb,var(--accent) 12%,var(--surface));color:var(--accent);font-size:23px}
 .add-object-note h2{margin:2px 0 7px;font-size:15px}
 .add-object-note p{max-width:680px;margin:0;color:var(--muted);font-size:12px;line-height:1.6}
-.client-create-dialog{width:min(600px,calc(100vw - 32px));max-width:600px;max-height:min(84dvh,780px);overflow-y:auto;padding:0;border:1px solid var(--line);border-radius:28px;background:var(--surface);color:var(--text);box-shadow:0 24px 80px #15243b26}
+.client-create-dialog{width:min(600px,calc(100vw - 32px));max-width:600px;max-height:min(92dvh,780px);overflow-y:auto;scrollbar-width:none;padding:0;border:1px solid var(--line);border-radius:28px;background:var(--surface);color:var(--text);box-shadow:0 24px 80px #15243b26}
+.client-create-dialog::-webkit-scrollbar{display:none}
 .client-create-dialog::backdrop{background:rgb(25 36 50 / 38%);backdrop-filter:blur(8px)}
 .client-dialog-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:17px 24px;background:var(--surface);border-bottom:1px solid var(--line)}
 .client-dialog-head .eyebrow{margin-bottom:5px}

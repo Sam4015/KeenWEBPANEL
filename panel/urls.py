@@ -13,7 +13,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
-from .forms import AccountPasswordForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm, RouterNameForm
+from .forms import AccountPasswordForm, ClientCreateForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm, RouterNameForm
 from .management.commands.check_status import (
     probe_firmware_update,
     refresh_connection,
@@ -323,7 +323,7 @@ def router_add(request):
     if "endpoint" in request.POST:
         data = request.POST.copy()
         data["method"] = Connection.Method.DIRECT
-        form = ConnectionForm(data)
+        form = ClientCreateForm(data)
         if form.is_valid():
             with transaction.atomic():
                 connection = form.save(commit=False)
