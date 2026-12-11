@@ -155,7 +155,7 @@ class PanelFlowTests(TestCase):
             "auth_method": Connection.AuthMethod.DIGEST,
             "username": "admin",
             "password": "example-only-password",
-        }, secure=True, follow=True)
+        }, secure=True)
 
         self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
         router = Router.objects.get(owner=self.user, name="Тестовый клиент")
@@ -169,10 +169,11 @@ class PanelFlowTests(TestCase):
         self.assertEqual(connection.uptime_seconds, 3600)
         self.assertEqual(connection.interfaces_data[0]["name"], "GigabitEthernet0")
         refresh_mock.assert_called_once_with(connection)
-        self.assertContains(response, "Тестовый клиент")
-        self.assertContains(response, "Клиент добавлен, проверка роутера завершена")
-        self.assertContains(response, "KeeneticOS 5.1.10")
-        self.assertContains(response, "интерфейсов: 1")
+        clients_page = self.client.get("/clients/", secure=True)
+        self.assertContains(clients_page, "Тестовый клиент")
+        self.assertContains(clients_page, "Клиент добавлен, проверка роутера завершена")
+        self.assertContains(clients_page, "KeeneticOS 5.1.10")
+        self.assertContains(clients_page, "интерфейсов: 1")
 
     @patch("panel.urls.refresh_connection", side_effect=RuntimeError("internal probe failure"))
     def test_client_creation_is_preserved_if_initial_router_check_fails(self, refresh_mock):
