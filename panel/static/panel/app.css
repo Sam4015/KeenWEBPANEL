@@ -386,7 +386,7 @@
 .client-rename-form{padding:18px 20px 20px;border:0;box-shadow:none}
 .client-rename-form label{display:block;margin-bottom:7px;font-size:12px;font-weight:700}
 .client-rename-form input{width:100%;min-height:42px;padding:9px 11px}
-.router-delete-footer{display:flex;justify-content:flex-end;margin-top:16px;padding-top:10px;border-top:1px solid var(--line)}
+.router-delete-footer{display:flex;align-items:center;justify-content:flex-end;width:100%;margin:16px 0 0 auto;padding:10px 0 0;border-top:1px solid var(--line)}
 .router-delete-button{padding:6px 9px;border:1px solid color-mix(in srgb,var(--red) 35%,var(--line));border-radius:7px;background:transparent;color:var(--red);font-size:10px}
 @media(max-width:620px){.client-rename-dialog{width:calc(100vw - 24px);border-radius:22px}.client-rename-form{padding:16px}.router-delete-footer{margin-top:12px;padding-top:8px}.router-delete-button{min-height:30px}}
 
