@@ -625,7 +625,7 @@ class PanelFlowTests(TestCase):
         self.assertNotContains(response, "Активна")
         self.assertContains(response, "Изменить")
         self.assertNotContains(response, "Дополнительная панель</span>")
-        self.assertContains(response, "?v=firmware-status-20261212-v7")
+        self.assertContains(response, "?v=firmware-status-20261212-v8")
 
     def test_panel_edit_form_prefills_the_current_button_label(self):
         router = Router.objects.create(owner=self.user, name="Client router")
@@ -699,7 +699,7 @@ class PanelFlowTests(TestCase):
         router = Router.objects.create(owner=self.user, name="Password router")
         response = self.client.get(f"/routers/{router.pk}/connections/add/", secure=True)
         self.assertContains(response, "app.js")
-        self.assertContains(response, "firmware-status-20261212-v7")
+        self.assertContains(response, "firmware-status-20261212-v8")
         self.assertContains(response, "Пароль Keenetic (автоматически)")
 
     def test_client_panel_domains_reject_invalid_names_and_foreign_records(self):

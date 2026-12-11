@@ -7,22 +7,22 @@
 <section class="overview-charts" aria-label="Статистика роутеров">
   <article class="chart-card">
     <h2>{{ status_chart.title }}</h2><p class="chart-subtitle">Текущее состояние клиентских роутеров</p>
-    <div class="donut-chart" style="background:conic-gradient({{ status_chart.gradient }});"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
+    <div class="donut-chart" style="--donut-gradient:conic-gradient({{ status_chart.gradient }});background:none"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
     <ul class="chart-legend">{% for item in status_chart.entries %}<li><span class="legend-label"><i style="--legend-color:{{ item.color }}"></i>{{ item.label }}</span><strong>{{ item.count }}</strong></li>{% endfor %}</ul>
   </article>
   <article class="chart-card">
     <h2>{{ firmware_chart.title }}</h2><p class="chart-subtitle">Последняя версия, полученная от каждого роутера</p>
-    <div class="donut-chart" style="background:conic-gradient({{ firmware_chart.gradient }});"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
+    <div class="donut-chart" style="--donut-gradient:conic-gradient({{ firmware_chart.gradient }});background:none"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
     <ul class="chart-legend">{% for item in firmware_chart.entries %}<li><span class="legend-label"><i style="--legend-color:{{ item.color }}"></i>{{ item.label }}</span><strong>{{ item.count }}</strong></li>{% empty %}<li class="legend-empty">Роутеров пока нет</li>{% endfor %}</ul>
   </article>
   <article class="chart-card">
     <h2>{{ uptime_chart.title }}</h2><p class="chart-subtitle">С момента последнего запуска устройства</p>
-    <div class="donut-chart" style="background:conic-gradient({{ uptime_chart.gradient }});"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
+    <div class="donut-chart" style="--donut-gradient:conic-gradient({{ uptime_chart.gradient }});background:none"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
     <ul class="chart-legend">{% for item in uptime_chart.entries %}<li><span class="legend-label"><i style="--legend-color:{{ item.color }}"></i>{{ item.label }}</span><strong>{{ item.count }}</strong></li>{% empty %}<li class="legend-empty">Роутеров пока нет</li>{% endfor %}</ul>
   </article>
   <article class="chart-card">
     <h2>{{ model_chart.title }}</h2><p class="chart-subtitle">Модель, полученная из интерфейса роутера</p>
-    <div class="donut-chart" style="background:conic-gradient({{ model_chart.gradient }});"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
+    <div class="donut-chart" style="--donut-gradient:conic-gradient({{ model_chart.gradient }});background:none"><div class="donut-center"><strong>{{ router_count }}</strong><span>клиентов</span></div></div>
     <ul class="chart-legend">{% for item in model_chart.entries %}<li><span class="legend-label"><i style="--legend-color:{{ item.color }}"></i>{{ item.label }}</span><strong>{{ item.count }}</strong></li>{% empty %}<li class="legend-empty">Роутеров пока нет</li>{% endfor %}</ul>
   </article>
 </section>

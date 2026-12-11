@@ -400,3 +400,10 @@
 html:not([data-theme="dark"]){font-family:"DM Sans",system-ui,sans-serif;color:#111820;background:#ededed;--bg:#ededed;--surface:#fff;--text:#111820;--muted:#758396;--line:#dce1e6;--accent:#319bd3;--accent-dark:#2388bc;--nav:#495361;--nav-muted:#f1f3f5;--green:#14966c;--red:#cf4855;--shadow:0 2px 8px #15243a0a}
 html[data-theme="dark"]{font-family:"DM Sans",system-ui,sans-serif;background:#151b22}
 body{background:var(--bg);color:var(--text);font-family:inherit}
+@property --donut-progress{syntax:"<angle>";inherits:false;initial-value:0deg}
+.donut-chart::before{z-index:1}
+.donut-chart::after{position:absolute;inset:0;z-index:0;border-radius:50%;background:var(--donut-gradient);content:"";-webkit-mask:conic-gradient(from -90deg,#000 0deg var(--donut-progress),transparent var(--donut-progress) 360deg);mask:conic-gradient(from -90deg,#000 0deg var(--donut-progress),transparent var(--donut-progress) 360deg);animation:donut-draw .95s cubic-bezier(.2,.7,.25,1) both;animation-delay:var(--donut-delay,0ms)}
+.chart-card:nth-child(2) .donut-chart{--donut-delay:120ms}.chart-card:nth-child(3) .donut-chart{--donut-delay:240ms}.chart-card:nth-child(4) .donut-chart{--donut-delay:360ms}
+.donut-center{z-index:2}
+@keyframes donut-draw{from{--donut-progress:0deg}to{--donut-progress:360deg}}
+@media(prefers-reduced-motion:reduce){.donut-chart::after{animation:none;--donut-progress:360deg}}
