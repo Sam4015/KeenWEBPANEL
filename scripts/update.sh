@@ -83,6 +83,8 @@ restore_backup() {
     chown -R "$SERVICE_USER:$SERVICE_GROUP" "$APP_DIR/staticfiles"
     run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" collectstatic --clear --noinput
     chown -R root:root "$APP_DIR/staticfiles"
+    chmod o+x "$(dirname "$APP_DIR")" "$APP_DIR"
+    chmod -R a+rX "$APP_DIR/staticfiles"
     find "$APP_DIR/staticfiles" -type d -exec chmod 0755 {} +
     find "$APP_DIR/staticfiles" -type f -exec chmod 0644 {} +
 
@@ -196,6 +198,8 @@ run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" collectstatic --clear --n
 run_as_app "$VENV_DIR/bin/python" "$APP_DIR/manage.py" check
 
 chown -R root:root "$APP_DIR/staticfiles"
+chmod o+x "$(dirname "$APP_DIR")" "$APP_DIR"
+chmod -R a+rX "$APP_DIR/staticfiles"
 find "$APP_DIR/staticfiles" -type d -exec chmod 0755 {} +
 find "$APP_DIR/staticfiles" -type f -exec chmod 0644 {} +
 
