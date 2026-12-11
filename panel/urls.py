@@ -1,5 +1,8 @@
 from collections import Counter
 import json
+from urllib.parse import urlsplit
+
+from django import forms
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
@@ -17,7 +20,7 @@ from .management.commands.check_status import (
     request_firmware_update,
     request_router_reboot,
 )
-from .models import Connection, PanelLink, Router
+from .models import Connection, PanelLink, ROUTER_DOMAIN_RE, Router
 
 
 def must_rotate(view):
@@ -158,8 +161,10 @@ def overview(request):
 
 @must_rotate
 def router_list(request):
+    form = ConnectionForm(initial={"method": Connection.Method.DIRECT})
+    form.fields["method"].widget = forms.HiddenInput()
     return render(request, "panel/routers.html", {
-        "form": ConnectionForm(),
+        "form": form,
         "modal_open": request.GET.get("open") == "1",
     })
 
@@ -291,13 +296,24 @@ def router_add(request):
     # connection together. The legacy RouterForm path remains available for
     # existing integrations that only submit a router name/domain.
     if "endpoint" in request.POST:
-        form = ConnectionForm(request.POST)
+        data = request.POST.copy()
+        data["method"] = Connection.Method.DIRECT
+        form = ConnectionForm(data)
         if form.is_valid():
             with transaction.atomic():
                 connection = form.save(commit=False)
                 router = Router.objects.create(owner=request.user, name=connection.name)
                 connection.router = router
                 connection.save()
+                host = (urlsplit(connection.endpoint).hostname or "").encode("idna").decode("ascii").lower()
+                if ROUTER_DOMAIN_RE.fullmatch(host):
+                    PanelLink.objects.create(
+                        owner=request.user,
+                        router=router,
+                        kind=PanelLink.Kind.ROUTER,
+                        name="KeenUI",
+                        domain=host,
+                    )
             try:
                 connection = refresh_connection(connection) or connection
             except Exception:
@@ -335,6 +351,7 @@ def router_add(request):
                         "Проверьте HTTPS-адрес, способ авторизации и доступность веб-интерфейса.",
                     )
             return redirect("clients")
+        form.fields["method"].widget = forms.HiddenInput()
         return render(request, "panel/routers.html", {"form": form, "modal_open": True})
 
     form = RouterForm(request.POST or None)

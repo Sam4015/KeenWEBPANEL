@@ -150,7 +150,6 @@ class PanelFlowTests(TestCase):
         refresh_mock.side_effect = fill_router_data
         response = self.client.post("/routers/add/", {
             "name": "Тестовый клиент",
-            "method": Connection.Method.DIRECT,
             "endpoint": "https://router.example.com",
             "auth_method": Connection.AuthMethod.DIGEST,
             "username": "admin",
@@ -162,7 +161,11 @@ class PanelFlowTests(TestCase):
         connection = router.connections.get()
         self.assertEqual(connection.name, "Тестовый клиент")
         self.assertEqual(connection.endpoint, "https://router.example.com")
-        self.assertFalse(PanelLink.objects.filter(router=router).exists())
+        self.assertEqual(connection.method, Connection.Method.DIRECT)
+        panel = PanelLink.objects.get(router=router)
+        self.assertEqual(panel.kind, PanelLink.Kind.ROUTER)
+        self.assertEqual(panel.name, "KeenUI")
+        self.assertEqual(panel.domain, "router.example.com")
         self.assertEqual(connection.status, Connection.Status.ONLINE)
         self.assertEqual(connection.firmware, "5.1.10")
         self.assertEqual(connection.device_model, "Keenetic Hopper (KN-3811)")
@@ -190,6 +193,8 @@ class PanelFlowTests(TestCase):
         connection = Connection.objects.get(router__owner=self.user, router__name="Проверка позже")
         self.assertEqual(connection.status, Connection.Status.UNKNOWN)
         self.assertIn("Первичная проверка не завершилась", connection.diagnostic_message)
+        panel = PanelLink.objects.get(router=connection.router)
+        self.assertEqual((panel.name, panel.domain), ("KeenUI", "router.example.com"))
         self.assertContains(response, "Клиент добавлен, но автоматическая проверка не завершилась")
         refresh_mock.assert_called_once_with(connection)
 
