@@ -488,7 +488,7 @@ class PanelFlowTests(TestCase):
         self.assertNotContains(response, "Активна")
         self.assertContains(response, "Изменить")
         self.assertNotContains(response, "Дополнительная панель</span>")
-        self.assertContains(response, "?v=mobile-layout-20261211")
+        self.assertContains(response, "?v=mobile-center-20261211")
 
     def test_panel_edit_form_prefills_the_current_button_label(self):
         router = Router.objects.create(owner=self.user, name="Client router")
