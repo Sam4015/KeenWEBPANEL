@@ -407,3 +407,39 @@ body{background:var(--bg);color:var(--text);font-family:inherit}
 .donut-center{z-index:2}
 @keyframes donut-draw{from{--donut-progress:0deg}to{--donut-progress:360deg}}
 @media(prefers-reduced-motion:reduce){.donut-chart::after{animation:none;--donut-progress:360deg}}
+/* Mobile clients stay in a compact, horizontally scrollable table. */
+@media(max-width:850px){
+  .clients-table-wrap{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:13px;background:var(--surface);box-shadow:var(--shadow);scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+  .clients-table-head,.client-row{grid-template-columns:112px 96px 132px 132px 122px 112px;min-width:706px}
+  .clients-table-head{display:grid;position:sticky;top:0;min-height:38px;font-size:9px}
+  .clients-table-head>div{min-height:38px;padding:7px 5px}
+  .clients-table-body{display:block}
+  .client-row{min-width:706px;grid-template-columns:112px 96px 132px 132px 122px 112px;border:0;border-top:1px solid var(--line);border-radius:0;box-shadow:none;overflow:visible}
+  .client-row:first-child{border-top:0}
+  .client-row>.client-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;padding:7px 5px;border-right:1px solid var(--line);border-bottom:0;font-size:9px;line-height:1.25;text-align:center}
+  .client-row>.client-cell:last-child{border-right:0}
+  .client-cell::before,.client-cell-identity::before{display:none}
+  .client-cell-identity{grid-column:auto;gap:4px;padding:6px 4px!important}
+  .client-row-avatar{width:28px;height:28px}
+  .client-row-name>strong{font-size:10px;line-height:1.2}
+  .client-row>.client-cell[data-label="Модель"]{grid-column:auto}
+  .client-model{font-size:9px;line-height:1.25;overflow-wrap:anywhere}
+  .client-cell-note,.client-cell-empty{font-size:8px;line-height:1.2}
+  .client-firmware-cell,.client-connections-cell,.client-panels-cell{grid-column:auto;display:grid;align-content:center;justify-items:center;gap:2px}
+  .client-firmware-row{gap:2px;padding:3px 0}
+  .client-firmware-version{gap:3px;font-size:9px}
+  .firmware-current-check{font-size:11px}
+  .client-firmware-row .firmware-check-button{min-height:22px;padding:3px 4px;font-size:7px;line-height:1.15;white-space:normal}
+  .client-firmware-row form.firmware-check-form{margin-top:0}
+  .client-row .client-connection-row{grid-template-columns:minmax(0,1fr);justify-items:center;gap:3px;width:100%;margin:0;padding:3px 0}
+  .client-row .client-connection-info{width:100%;justify-items:center;gap:2px;text-align:center}
+  .client-uptime{font-size:9px}
+  .client-connection-info>small{font-size:7px;line-height:1.15}
+  .client-row .client-check-button{min-height:22px;margin-inline:auto;padding:3px 5px;font-size:8px}
+  .client-panel-entry{min-height:0;padding:3px 2px;gap:2px}
+  .client-panel-link{width:100%;font-size:9px;line-height:1.2;overflow-wrap:anywhere}
+  .client-panel-edit{font-size:8px}
+  .client-row>.client-row-actions{grid-column:auto;flex-direction:column;flex-wrap:nowrap;gap:4px;padding:5px 4px}
+  .client-row-actions::before{display:none}
+  .client-open-link{font-size:8px;line-height:1.2}
+}
