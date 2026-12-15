@@ -29,3 +29,13 @@ jobs:
           python manage.py migrate panel 0011 --noinput
           python manage.py migrate --noinput
       - run: python manage.py test
+  linux-wireguard:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends wireguard-tools nftables iputils-ping
+      - run: sudo unshare --net /usr/bin/python3 -I scripts/wg-smoke.py
