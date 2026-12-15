@@ -12,13 +12,20 @@ def run(*args, data=None):
                           stdout=subprocess.PIPE).stdout.strip()
 
 
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def smoke():
     if (os.stat("/proc/self/ns/net") == os.stat("/proc/1/ns/net")
             or run("ip", "-o", "link").count("\n") or "lo:" not in run("ip", "-o", "link")):
         raise RuntimeError("Run in a new empty network namespace")
-    spec = importlib.util.spec_from_file_location("hub", Path(__file__).resolve().parents[1] / "deploy/wireguard/hub.py")
-    hub = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(hub)
+    hub = load("hub", "deploy/wireguard/hub.py")
+    cfg = load("config", "panel/wg_config.py")
+    os.umask(0o077)
     run("ip", "link", "set", "lo", "up")
     # Provide an ordinary non-loopback local address for address-family
     # discovery by wireguard-tools. Do not connect this namespace externally.
@@ -58,12 +65,12 @@ def smoke():
                 client = run("wg", "pubkey", data=private + "\n")
                 request["peers"][client] = str(net[2])
                 refresh()
-                cfg = Path(tmp) / "keen.conf"
-                cfg.write_text(f"[Interface]\nPrivateKey = {private}\nAddress = {net[2]}/32\n"
-                               f"[Peer]\nPublicKey = {public}\nAllowedIPs = {net[1]}/32\n"
-                               "Endpoint = 192.0.2.1:51871\nPersistentKeepalive = 25\n")
-                run(*enter, "wg", "setconf", "wg-test", "/dev/stdin",
-                    data=run("wg-quick", "strip", str(cfg)) + "\n")
+                # Ubuntu confines wg-quick to its configuration directory.
+                with tempfile.NamedTemporaryFile(mode="w", dir="/etc/wireguard", suffix=".conf") as f:
+                    f.write(cfg.render(private, net[2], public, "192.0.2.1:51871", net[1]))
+                    f.flush()
+                    run(*enter, "wg", "setconf", "wg-test", "/dev/stdin",
+                        data=run("wg-quick", "strip", f.name) + "\n")
                 run(*enter, "ip", "address", "add", f"{net[2]}/32", "dev", "wg-test")
                 run(*enter, "ip", "link", "set", "wg-test", "up")
                 run(*enter, "ip", "route", "add", f"{net[1]}/32", "dev", "wg-test")

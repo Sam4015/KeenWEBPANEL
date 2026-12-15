@@ -13,6 +13,7 @@ from django.db import DatabaseError, transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
+from .wg_config import render
 from .models import DOMAIN_RE, Connection, ProxyGrant, WireGuardLease, WireGuardPeer
 from .secrets import encrypt_secret, decrypt_secret
 
@@ -160,13 +161,4 @@ def synchronize(router=None, operation=None):
 
 @sensitive_variables()
 def client_config(peer, public):
-    return (
-        "[Interface]\n"
-        f"PrivateKey = {decrypt_secret(peer.encrypted_key)}\n"
-        f"Address = {peer.ip}/32\n\n"
-        "[Peer]\n"
-        f"PublicKey = {public}\n"
-        f"Endpoint = {endpoint()}\n"
-        f"AllowedIPs = {network()[1]}/32\n"
-        "PersistentKeepalive = 25\n"
-    )
+    return render(decrypt_secret(peer.encrypted_key), peer.ip, public, endpoint(), network()[1])
