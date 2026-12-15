@@ -28,7 +28,7 @@
     <div class="section-title"><h3>Локальные веб-приложения</h3><a class="client-manage" href="{% url 'wg_app_add' router.pk %}">＋ Добавить</a></div>
     {% for app in peer.apps.all %}
       <div class="wg-app">
-        <div><strong>{{ app.name }}</strong> · {{ app.scheme }}://{{ peer.ip }}:{{ app.port }}
+        <div><strong>{{ app.name }}</strong> · {{ app.scheme }}://{{ app.lan_ip|default:peer.ip }}:{{ app.port }}
           {% if app.login_mode != "manual" %}<small>Автовход · {{ app.get_login_mode_display }}</small>{% endif %}
           <small><span class="status-led {{ app.status }}"></span>
             {% if app.status == "online" %}Доступно{% elif app.status == "offline" %}Недоступно{% else %}Нет данных{% endif %}
@@ -43,7 +43,7 @@
         </div>
       </div>
     {% empty %}
-      <p class="muted">Можно добавить Keenetic Web UI, AWG Manager, HydraRoute Neo или KeenLoom на VPN IP этого роутера.</p>
+      <p class="muted">Можно добавить Keenetic Web UI, AWG Manager, HydraRoute Neo или другое приложение этого роутера.</p>
     {% endfor %}
     {% if not proxy_available %}<p class="muted">Для открытия приложений настройте HTTPS-прокси на сервере.</p>{% endif %}
   {% elif wg_available %}

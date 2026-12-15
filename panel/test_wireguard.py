@@ -19,7 +19,7 @@ from django.utils import timezone
 from deploy.wireguard import hub
 from .management.commands.check_status import connection_opener, probe_connection, request_router_reboot
 from .models import Connection, Router, User, WireGuardLease, WireGuardPeer
-from .wg_transport import NoRedirect, PeerHandler, outside_hub, target
+from .wg_transport import NoRedirect, PeerHandler, device_socket, outside_hub, target
 from .wireguard import HubError, synchronize
 
 
@@ -32,6 +32,41 @@ CONFIG = dict(WG_ENDPOINT="hub.example.com", WG_NETWORK=str(NET), WG_PORT=51871,
 
 
 class HelperTests(SimpleTestCase):
+    def test_lan_layout_rejects_unsafe_addresses_and_ports(self):
+        for slots, ip, port in [(2, "127.0.0.1", 51871), (2, "169.254.169.254", 51871),
+                                (1, "10.77.0.2", 51871), (129, "192.168.1.1", 51871),
+                                (2, "192.168.1.1", 65535)]:
+            with self.assertRaises(ValueError):
+                hub.layout(NET, port, slots, ip)
+
+    def test_lan_sync_rollback_and_mismatch(self):
+        lan = "192.168.1.1"
+        devices = hub.layout(NET, 51871, 2, lan)
+        request = dict(network=str(NET), port=51871, peers={KEY: str(NET[3])}, slots=2, lan=lan)
+        with patch.object(hub, "run") as run:
+            with self.assertRaises(ValueError):
+                hub.isolated_sync(NET, 51871, dict(request, lan="192.168.1.2"), SERVER, devices, lan)
+            run.assert_not_called()
+            run.side_effect = ["", "", "", f"kwg-lan-1 {KEY} {lan}/32 10.77.0.3/32", OSError(), ""]
+            with self.assertRaises(OSError):
+                hub.isolated_sync(NET, 51871, request, SERVER, devices, lan)
+            run.assert_any_call("wg", "set", "kwg-lan-1", "peer", KEY, "allowed-ips", "10.77.0.3/32,192.168.1.1/32")
+            run.assert_called_with("wg", "set", "kwg-lan-1", "peer", KEY, "remove")
+
+    @override_settings(**CONFIG, WG_LAN_SLOTS=2)
+    def test_socket_pin_and_no_fallback(self):
+        with patch("socket.socket") as factory:
+            sock = device_socket("10.77.0.3")
+            sock.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"kwg-lan-1\0")
+            sock.bind.assert_called_once_with(("10.77.0.1", 0))
+            with self.assertRaises(OSError):
+                device_socket("10.77.0.4")
+            factory.assert_called_once()
+            sock.bind.side_effect = OSError()
+            with self.assertRaises(OSError):
+                device_socket("10.77.0.2")
+            sock.close.assert_called_once()
+
     def test_scoped_device_firewall_and_routes(self):
         with patch.object(hub, "run") as run:
             hub.replace({}, {KEY: "10.77.0.2"})
@@ -146,6 +181,24 @@ class PeerTests(TestCase):
         self.assertEqual(len(self.kernel), 1)
         self.post("create")
         self.assertEqual(WireGuardLease.objects.count(), 2)
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_per_lease_endpoint_and_capacity(self):
+        self.post("create")
+        other = Router.objects.create(owner=self.owner, name="Same LAN")
+        synchronize(other, "create")
+        for index, router in enumerate((self.router, other)):
+            cfg = self.client.post(f"/routers/{router.pk}/wg/download/", secure=True).content.decode()
+            self.assertIn(f"Endpoint = hub.example.com:{51871 + index}", cfg)
+            self.assertIn("AllowedIPs = 10.77.0.1/32", cfg)
+            self.assertNotIn("192.168.1.1", cfg)
+        extra = Router.objects.create(owner=self.owner, name="Extra")
+        with self.assertRaises(HubError):
+            synchronize(extra, "create")
+        self.assertFalse(WireGuardLease.objects.filter(router=extra).exists())
+        self.post("delete")
+        self.post("create")
+        self.assertIn(b"Endpoint = hub.example.com:51871", self.post("download").content)
 
     def test_confirm_authorization_and_ui(self):
         self.post("create")

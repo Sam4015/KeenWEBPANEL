@@ -63,7 +63,7 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
   const toggle=panel.querySelector("[data-hide-inactive-toggle]");
   const status=panel.querySelector("[data-interface-order-status]");
   const endpoint=panel.dataset.saveOrderUrl;
-  const csrf=(document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)||[])[1];
+  const csrf=(document.cookie.match(/(?:^|; )__Host-keen-csrf=([^;]+)/)||document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)||[])[1];
   const visibilityEndpoint=panel.dataset.saveInterfaceVisibilityUrl;
   const groupList=panel.querySelector(".interface-groups-list");
   const interfaceRows=groupList?[...groupList.querySelectorAll(":scope > .diagnostic-interface")]:[];

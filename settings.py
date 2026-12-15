@@ -3,6 +3,8 @@ from pathlib import Path
 
 WG_NETWORK = os.environ.get("WG_NETWORK", "10.77.0.0/24")
 WG_PORT = int(os.environ.get("WG_PORT", "51871"))
+WG_LAN_SLOTS = int(os.environ.get("WG_LAN_SLOTS", "0"))
+WG_LAN_IP = os.environ.get("WG_LAN_IP", "192.168.1.1")
 WG_ENDPOINT = os.environ.get("WG_ENDPOINT", "")
 WG_PROXY_DOMAIN = os.environ.get("WG_PROXY_DOMAIN", "")
 WG_PANEL_HOST = os.environ.get("WG_PANEL_HOST", "")
@@ -63,6 +65,11 @@ USE_TZ = True
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+# Host-prefixed cookies prevent a proxied subdomain planting parent cookies.
+if WG_PROXY_DOMAIN and WG_PROXY_DOMAIN == WG_PANEL_HOST:
+    SESSION_COOKIE_NAME = "__Host-keen-panel"
+    CSRF_COOKIE_NAME = "__Host-keen-csrf"
+    MESSAGE_STORAGE = "django.contrib.messages.storage.session.SessionStorage"
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

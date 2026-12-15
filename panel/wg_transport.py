@@ -9,16 +9,22 @@ from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Proxy
 from django.conf import settings
 
 from .models import DOMAIN_RE
-from .wireguard import network
+from .wireguard import HubError, network, slot
 
 
-def target(peer, scheme, port):
+def target(peer, scheme, port, lan_ip=""):
     net = network()
     if (not settings.WG_ENDPOINT or not peer.enabled or not peer.registered
             or not net[1] < ip_address(peer.ip) < net.broadcast_address
             or scheme not in ("http", "https") or not 1 <= port <= 65535):
         raise OSError("WireGuard target unavailable")
-    return f"{scheme}://{peer.ip}:{port}"
+    if lan_ip and (not settings.WG_LAN_SLOTS or lan_ip != settings.WG_LAN_IP):
+        raise OSError("Unregistered LAN target")
+    try:
+        slot(peer.ip)
+    except HubError:
+        raise OSError("Invalid WireGuard slot") from None
+    return f"{scheme}://{lan_ip or peer.ip}:{port}"
 
 
 def valid_endpoint(connection, url):
@@ -38,10 +44,20 @@ def valid_endpoint(connection, url):
         return False
 
 
-def device_socket():
+def device_socket(peer_ip=None):
+    device = "wg-panel"
+    if settings.WG_LAN_SLOTS:
+        try:
+            index = slot(peer_ip)
+        except (HubError, ValueError):
+            raise OSError("Invalid WireGuard lease") from None
+        if index:
+            device = f"kwg-lan-{index}"
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"wg-panel\0")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, device.encode() + b"\0")
+        if settings.WG_LAN_SLOTS:
+            sock.bind((str(network()[1]), 0))
         return sock
     except Exception:
         sock.close()
@@ -76,7 +92,7 @@ class PeerHandler(HTTPSHandler, HTTPHandler):
     def connect_peer(self, address, timeout, source_address):
         if address != (self.origin.hostname, self.origin.port) or ip_address(self.peer_ip) not in network():
             raise OSError("Unexpected WireGuard destination")
-        sock = device_socket()
+        sock = device_socket(self.peer_ip) if settings.WG_LAN_SLOTS else device_socket()
         try:
             sock.settimeout(min(timeout, 8))
             sock.connect((self.peer_ip, self.origin.port))

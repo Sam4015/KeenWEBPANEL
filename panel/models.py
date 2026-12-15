@@ -88,6 +88,7 @@ class LocalApp(models.Model):
 
     login_mode = models.CharField("Вход в приложение", max_length=16, choices=LoginMode.choices,
                                   default=LoginMode.MANUAL)
+    lan_ip = models.CharField("LAN IP", max_length=15, blank=True, default="")
     encrypted_credentials = models.TextField(blank=True, editable=False)
     peer = models.ForeignKey(WireGuardPeer, related_name="apps", on_delete=models.CASCADE)
     name = models.CharField("Название", max_length=100)
@@ -98,7 +99,7 @@ class LocalApp(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["peer", "scheme", "port"], name="unique_peer_service"),
+            models.UniqueConstraint(fields=["peer", "lan_ip", "scheme", "port"], name="unique_peer_target"),
         ]
 
 

@@ -37,6 +37,17 @@ class GatewayTests(TransactionTestCase):
         self.assertEqual(self.client.post(self.path, secure=True).status_code, 404)
         async_to_sync(self.exchange)(False)
 
+    @override_settings(WG_PROXY_DOMAIN=CONFIG["WG_PANEL_HOST"])
+    def test_shared_zone_requires_host_only_cookies_and_restricted_origins(self):
+        from .wg_views import proxy_enabled
+        self.assertFalse(proxy_enabled())
+        with override_settings(SESSION_COOKIE_NAME="__Host-panel", CSRF_COOKIE_NAME="__Host-csrf"):
+            self.assertTrue(proxy_enabled())
+            with override_settings(CSRF_TRUSTED_ORIGINS=["https://*.example.com"]):
+                self.assertFalse(proxy_enabled())
+            with override_settings(ALLOWED_HOSTS=[".example.com", CONFIG["WG_PANEL_HOST"]]):
+                self.assertFalse(proxy_enabled())
+
     def test_invalid_redirects(self):
         route = Route("https://" + self.host, "http://10.77.0.2:80")
         for url in ["//evil.invalid", "http://127.0.0.1", "http://169.254.169.254/",

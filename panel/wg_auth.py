@@ -18,7 +18,8 @@ class LoginError(Exception):
 
 
 def binding(app):
-    return ["local-app", app.peer_id, app.scheme, app.port, app.login_mode]
+    scope = ["local-app", app.peer_id, app.scheme, app.port, app.login_mode]
+    return scope + [app.lan_ip] if app.lan_ip else scope
 
 
 @sensitive_variables()

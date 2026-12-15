@@ -19,14 +19,22 @@ from django.views.decorators.http import require_POST
 from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
-from .wireguard import HubError, client_config, synchronize
+from .wireguard import HubError, client_config, network, slot, synchronize
 
 
 def proxy_enabled():
     domain, host = settings.WG_PROXY_DOMAIN, settings.WG_PANEL_HOST
-    return bool(DOMAIN_RE.fullmatch(domain) and DOMAIN_RE.fullmatch(host)
-                and host != domain and not host.endswith("." + domain)
-                and not domain.endswith("." + host))
+    if not DOMAIN_RE.fullmatch(domain) or not DOMAIN_RE.fullmatch(host) or len(domain) > 220:
+        return False
+    if domain == host:
+        return (settings.SESSION_COOKIE_NAME.startswith("__Host-")
+                and settings.CSRF_COOKIE_NAME.startswith("__Host-")
+                and not settings.SESSION_COOKIE_DOMAIN and not settings.CSRF_COOKIE_DOMAIN
+                and settings.SESSION_COOKIE_SECURE and settings.CSRF_COOKIE_SECURE
+                and host in settings.ALLOWED_HOSTS
+                and not any(h.startswith((".", "*")) for h in settings.ALLOWED_HOSTS)
+                and not any("*" in origin for origin in settings.CSRF_TRUSTED_ORIGINS))
+    return not host.endswith("." + domain) and not domain.endswith("." + host)
 
 
 @require_POST
@@ -116,9 +124,10 @@ def rci(request, pk):
 
 
 class AppForm(forms.ModelForm):
+    lan_ip = forms.ChoiceField(label="Адрес приложения", required=False)
     port = forms.IntegerField(
         label="Порт", min_value=1, max_value=65535,
-        help_text="Любой порт от 1 до 65535. Сервис должен отвечать на VPN IP. "
+        help_text="Любой порт от 1 до 65535. Сервис должен отвечать на выбранном IP. "
                   "Для HTTPS нужен доверенный сертификат на этот IP.",
     )
     login = forms.CharField(label="Логин приложения", required=False, max_length=150,
@@ -128,13 +137,29 @@ class AppForm(forms.ModelForm):
 
     class Meta:
         model = LocalApp
-        fields = ["name", "scheme", "port", "login_mode", "login", "password"]
+        fields = ["name", "lan_ip", "scheme", "port", "login_mode", "login", "password"]
         widgets = {"login_mode": forms.Select(attrs={"data-wg-login": ""})}
         help_texts = {"login_mode": "Выберите способ входа только для доверенного сервиса. "
                                     "При открытии сервер передаст ему сохранённые данные через WireGuard."}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        address = self.fields["lan_ip"]
+        address.choices = [("", f"VPN · {self.instance.peer.ip}")]
+        if settings.WG_LAN_SLOTS:
+            try:
+                slot(self.instance.peer.ip)
+            except HubError as exc:
+                address.help_text = str(exc)
+            else:
+                address.choices += [(settings.WG_LAN_IP, f"LAN · {settings.WG_LAN_IP}")]
+                address.help_text = ("Для LAN разрешите порт на интерфейсе WireGuard роутера "
+                                     f"и проверьте обратный маршрут к {network()[1]}/32.")
+        else:
+            address.help_text = "Для доступа по LAN IP включите изоляцию на хабе."
+        if self.is_bound and "lan_ip" not in self.data:
+            self.data = self.data.copy()
+            self.data["lan_ip"] = self.instance.lan_ip
         # Forms opened before the upgrade did not include a login mode.
         if self.is_bound and "login_mode" not in self.data:
             self.data = self.data.copy()
@@ -176,7 +201,7 @@ class AppForm(forms.ModelForm):
                 self.add_error("password", "Укажите пароль приложения.")
         elif not self.instance.encrypted_credentials:
             self.add_error("password", "Для автовхода нужны логин и пароль приложения.")
-        elif {"scheme", "port", "login_mode"}.intersection(self.changed_data):
+        elif {"lan_ip", "scheme", "port", "login_mode"}.intersection(self.changed_data):
             self.add_error("password", "Для нового адреса или способа входа заново введите логин и пароль.")
         return data
 
@@ -219,6 +244,8 @@ def app_action(request, pk, app_pk, operation):
     if operation == "delete" and request.POST.get("confirm") == operation:
         app.delete()
         return redirect("router", pk=pk)
+    if app.lan_ip and (not settings.WG_LAN_SLOTS or app.lan_ip != settings.WG_LAN_IP):
+        return HttpResponseBadRequest("LAN IP недоступен. Проверьте конфигурацию хаба.")
     if (operation != "open" or not proxy_enabled() or not app.peer.enabled
             or not app.peer.registered or not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST):
         return HttpResponseBadRequest("Проверьте доступность WireGuard и домены прокси.")

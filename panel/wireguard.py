@@ -33,7 +33,29 @@ def network():
     raise HubError("Проверьте подсеть WireGuard.")
 
 
-def endpoint():
+def slot(ip):
+    """The lease is stable even if a router is deleted or its keys change."""
+    net = network()
+    index = int(IPv4Address(ip)) - int(net[2])
+    if not 0 <= index < net.num_addresses - 3:
+        raise HubError("Адрес вне подсети WireGuard.")
+    if not settings.WG_LAN_SLOTS:
+        return 0
+    if not 0 <= index < settings.WG_LAN_SLOTS <= min(128, net.num_addresses - 3):
+        raise HubError("Проверьте число доступных интерфейсов WG_LAN_SLOTS на сервере.")
+    if settings.WG_PORT + settings.WG_LAN_SLOTS - 1 > 65535:
+        raise HubError("Диапазон UDP-портов WireGuard выходит за пределы 65535.")
+    try:
+        lan = IPv4Address(settings.WG_LAN_IP)
+        if lan not in net and any(lan in IPv4Network(r) for r in
+                                  ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            return index
+    except ValueError:
+        pass
+    raise HubError("Проверьте LAN IP хаба.")
+
+
+def endpoint(ip=None):
     host = settings.WG_ENDPOINT
     if not DOMAIN_RE.fullmatch(host):
         try:
@@ -43,12 +65,16 @@ def endpoint():
             raise HubError("Укажите домен или публичный IPv4 сервера WireGuard.") from None
     if not 1024 <= settings.WG_PORT <= 65535:
         raise HubError("Неверный UDP-порт WireGuard.")
-    return f"{host}:{settings.WG_PORT}"
+    return f"{host}:{settings.WG_PORT + (slot(ip) if ip else 0)}"
 
 
 def reconcile(peers):
     payload = {"network": str(network()), "port": settings.WG_PORT,
                "peers": {peer.public: peer.ip for peer in peers if peer.enabled}}
+    if settings.WG_LAN_SLOTS:
+        for ip in payload["peers"].values():
+            slot(ip)
+        payload.update(slots=settings.WG_LAN_SLOTS, lan=settings.WG_LAN_IP)
     try:
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(22)
@@ -83,6 +109,7 @@ def allocate(router):
     used = set(WireGuardLease.objects.values_list("ip", flat=True))
     for ip in net.hosts():
         if ip != net[1] and str(ip) not in used:
+            slot(ip)
             WireGuardLease.objects.create(router=router, ip=str(ip))
             return
     raise HubError("Нет свободных адресов в подсети WireGuard.")
@@ -160,4 +187,4 @@ def synchronize(router=None, operation=None):
 
 @sensitive_variables()
 def client_config(peer, public):
-    return render(decrypt_secret(peer.encrypted_key), peer.ip, public, endpoint(), network()[1])
+    return render(decrypt_secret(peer.encrypted_key), peer.ip, public, endpoint(peer.ip), network()[1])

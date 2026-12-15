@@ -46,6 +46,7 @@ class Route:
     mode: str = Mode.MANUAL
     host_id: str = ""
     auth: tuple | dict | None = field(default=None, repr=False, compare=False)
+    peer_ip: str = ""
 
 
 @sync_to_async
@@ -65,7 +66,7 @@ def authorize(host_id, token, issue=None):
             or not secrets.compare_digest(session.get(HASH_SESSION_KEY, ""), owner.get_session_auth_hash())):
         return None
     try:
-        upstream = target(grant.app.peer, grant.app.scheme, grant.app.port)
+        upstream = target(grant.app.peer, grant.app.scheme, grant.app.port, grant.app.lan_ip)
     except OSError:
         return None
     if issue is not None:
@@ -81,7 +82,7 @@ def authorize(host_id, token, issue=None):
         auth = session_cookies(host_id, grant.encrypted_session)
     elif mode != Mode.MANUAL:
         raise LoginError()
-    return Route(f"https://{host_id}.{settings.WG_PROXY_DOMAIN}", upstream, mode, host_id, auth)
+    return Route(f"https://{host_id}.{settings.WG_PROXY_DOMAIN}", upstream, mode, host_id, auth, grant.app.peer.ip)
 
 
 @sync_to_async
@@ -93,21 +94,24 @@ def save_session(host_id, values):
         raise web.HTTPForbidden()
 
 
-def client():
+def client(peer_ip):
     async def reject_redirect(*args):
         raise OSError("Upstream redirect")
 
     trace = TraceConfig()
     trace.on_request_redirect.append(reject_redirect)
-    connector = TCPConnector(socket_factory=lambda _: device_socket(), use_dns_cache=False)
+    def connect(_):
+        return device_socket(peer_ip) if settings.WG_LAN_SLOTS else device_socket()
+
+    connector = TCPConnector(socket_factory=connect, use_dns_cache=False)
     return ClientSession(connector=connector, trace_configs=[trace], cookie_jar=DummyCookieJar(), auto_decompress=False,
                          timeout=ClientTimeout(total=60, sock_connect=6), trust_env=False)
 
 
 async def probe(app):
     try:
-        url = target(app.peer, app.scheme, app.port)
-        async with client() as upstream:
+        url = target(app.peer, app.scheme, app.port, app.lan_ip)
+        async with client(app.peer.ip) as upstream:
             async with upstream.get(url, allow_redirects=False, timeout=6) as result:
                 return result.status < 500
     except (OSError, ClientError, asyncio.TimeoutError):
@@ -160,7 +164,7 @@ def set_cookies(response, upstream):
 
 async def exchange(request, route, path, headers):
     body = await request.read()
-    async with client() as upstream:
+    async with client(route.peer_ip) as upstream:
         async with upstream.request(request.method, URL(route.upstream + path, encoded=True),
                                     headers=headers, data=body or None, allow_redirects=False) as result:
             if result.status == 101:
@@ -207,7 +211,7 @@ async def monitor(host_id, token, route):
 
 async def websocket(request, route, path, headers, host_id, token):
     protocols = [s.strip() for s in request.headers.get("Sec-WebSocket-Protocol", "").split(",") if s.strip()]
-    async with client() as upstream:
+    async with client(route.peer_ip) as upstream:
         # aiohttp ws_connect follows redirects by default. Abort before it can
         # make a second request, including redirects to another numeric host.
         async with upstream.ws_connect(URL(route.upstream + path, encoded=True),
@@ -238,7 +242,7 @@ async def entry(request, host_id):
                                  '<script>location.replace("/")</script>',
                             content_type="text/html", headers=SECURITY)
     if route.mode in SESSION_MODES:
-        async with client() as upstream:
+        async with client(route.peer_ip) as upstream:
             values = await login(upstream, route, response)
         await save_session(host_id, values)
     response.set_cookie(AUTH, token, secure=True, httponly=True, samesite="Strict", max_age=900, path="/")

@@ -24,7 +24,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         apps = list(LocalApp.objects.select_related("peer__router__wireguardlease"))
         for app, online in zip(apps, asyncio.run(check_apps(apps))):
-            LocalApp.objects.filter(pk=app.pk, port=app.port, scheme=app.scheme).update(
+            LocalApp.objects.filter(pk=app.pk, port=app.port, scheme=app.scheme, lan_ip=app.lan_ip).update(
                 status="online" if online else "offline", checked_at=timezone.now())
         for connection in Connection.objects.filter(wg_peer__enabled=True).select_related(
                 "wg_peer__router__wireguardlease"):

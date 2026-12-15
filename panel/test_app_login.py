@@ -80,6 +80,32 @@ class AppLoginTests(TransactionTestCase):
         for path in (f"{app.pk}/", f"{app.pk}/open/", "add/"):
             self.assertEqual(self.client.post(self.path + path, self.data, secure=True).status_code, 404)
 
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_lan_signin_http_and_websocket(self):
+        app = self.create(lan_ip="192.168.1.1", login_mode="hydra", port="2000")
+        async_to_sync(self.exercise)(app, *self.ticket(app))
+        response = self.client.get(f"/routers/{self.router.pk}/", secure=True)
+        self.assertContains(response, "http://192.168.1.1:2000")
+        edit = f"{self.path}{app.pk}/"
+        change = {**self.data, "port": "2000", "login_mode": "hydra", "login": "", "password": "", "lan_ip": ""}
+        self.assertIn("password", self.client.post(edit, change, secure=True).context["form"].errors)
+        app.lan_ip = ""
+        with self.assertRaises(LoginError):
+            credentials(app)
+        with override_settings(WG_LAN_SLOTS=0):
+            self.assertEqual(self.client.post(edit + "open/", secure=True).status_code, 400)
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_lan_destinations_are_fixed_and_vpn_can_share_port(self):
+        for addr in ("127.0.0.1", "169.254.169.254", "10.77.0.3", "192.168.1.2", "router.invalid"):
+            response = self.client.post(self.path + "add/", {**self.data, "lan_ip": addr}, secure=True)
+            self.assertIn("lan_ip", response.context["form"].errors)
+        self.create()
+        data = {**self.data, "lan_ip": "192.168.1.1"}
+        self.assertEqual(self.client.post(self.path + "add/", data, secure=True).status_code, 302)
+        self.assertEqual(self.peer.apps.count(), 2)
+        self.assertEqual(self.client.post(self.path + "add/", data, secure=True).status_code, 200)
+
     def test_server_login(self):
         for port, mode in enumerate(["basic", "awg", "awg_entware", "hydra"], 4120):
             with self.subTest(mode=mode):
@@ -143,12 +169,16 @@ class AppLoginTests(TransactionTestCase):
         async with TestServer(server) as local, TestServer(application()) as gateway, ClientSession() as browser:
             class LocalDial(socket.socket):
                 def connect(inner, dest):
-                    self.assertEqual(dest, ("10.77.0.2", app.port))
+                    self.assertEqual(dest, (app.lan_ip or "10.77.0.2", app.port))
                     return super().connect((local.host, local.port))
 
             headers = {"Host": host, "X-Forwarded-Proto": "https"}
             auth = dict(headers, Origin="https://" + CONFIG["WG_PANEL_HOST"])
-            with patch("panel.wg_proxy.device_socket", LocalDial):
+            def dial(*args):
+                self.assertEqual(args, ("10.77.0.2",) if app.lan_ip else ())
+                return LocalDial()
+
+            with patch("panel.wg_proxy.device_socket", dial):
                 self.assertTrue(await probe(app))
                 self.assertEqual(len(requests), 1)
                 self.assertNotIn("Authorization", requests.pop()[1])
@@ -173,7 +203,7 @@ class AppLoginTests(TransactionTestCase):
                     self.assertTrue(grant.encrypted_session)
                     self.assertNotIn("hr-session", grant.encrypted_session)
                     self.assertNotIn("awg-secret", grant.encrypted_session)
-                    self.assertEqual(requests[0][1]["Origin"], f"http://10.77.0.2:{app.port}")
+                    self.assertEqual(requests[0][1]["Origin"], f"http://{app.lan_ip or '10.77.0.2'}:{app.port}")
                 headers.update({"Cookie": f"{AUTH}={entry.cookies[AUTH].value}; __Host-up-sid=fake",
                                 "Authorization": "Basic wrong", "Origin": origin, "X-CSRF": "csrf-only"})
                 self.assertEqual((await browser.get(gateway.make_url("/"), headers=headers)).status, 200)
