@@ -66,7 +66,7 @@ def smoke():
             run(*ns, "sysctl", "-qw", "net.ipv4.ip_forward=1")
         run(*gateway, "nft", "-f", "-", data="""
             table ip lab {
-                chain snat {
+                chain lab_nat {
                     type nat hook postrouting priority srcnat;
                     oifname "wan" masquerade
                 }
