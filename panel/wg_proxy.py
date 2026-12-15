@@ -31,7 +31,7 @@ RESPONSE_HEADERS = ("Content-Type", "Content-Disposition", "Content-Range", "Con
 SECURITY = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; "
-                                       "connect-src 'self' wss:; object-src 'none'",
+                                       "connect-src 'self'; object-src 'none'",
             "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
 
 
@@ -141,7 +141,11 @@ async def exchange(request, route, path, headers):
             out = {k: result.headers[k] for k in RESPONSE_HEADERS if k in result.headers}
             if "Location" in result.headers:
                 out["Location"] = safe_location(route, path, result.headers["Location"])
-            response = web.StreamResponse(status=result.status, headers={**out, **SECURITY})
+            # Some browsers require an explicit WebSocket origin in addition to self.
+            policy = SECURITY["Content-Security-Policy"].replace(
+                "connect-src 'self'", "connect-src 'self' " + route.origin.replace("https:", "wss:"))
+            response = web.StreamResponse(status=result.status, headers={**out, **SECURITY,
+                                          "Content-Security-Policy": policy})
             set_cookies(response, result)
             await response.prepare(request)
             async for chunk in result.content.iter_chunked(65536):

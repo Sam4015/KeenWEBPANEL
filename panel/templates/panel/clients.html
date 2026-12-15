@@ -54,7 +54,7 @@
           {% if connection.firmware and not connection.firmware_current %}<small class="client-cell-note">Последняя известная · {{ connection.firmware_at|date:"d.m H:i" }}</small>{% endif %}
           {% if connection.firmware_update_available %}
           <form method="post" action="{% url 'firmware_update' client.router.pk connection.pk %}" class="firmware-check-form" onsubmit="return confirm('Установить найденное обновление KeeneticOS? Роутер автоматически перезагрузится и временно потеряет связь.')">
-            {% csrf_token %}<button class="firmware-check-button" type="submit" aria-label="Установить KeeneticOS {{ connection.firmware_update_version|default:'доступную версию' }} на роутер {{ client.router.name }}">Установить KeeneticOS {{ connection.firmware_update_version|default:"обновление" }}</button>
+            {% csrf_token %}<button class="firmware-check-button" type="submit" name="confirm" value="update" aria-label="Установить KeeneticOS {{ connection.firmware_update_version|default:'доступную версию' }} на роутер {{ client.router.name }}">Установить KeeneticOS {{ connection.firmware_update_version|default:"обновление" }}</button>
           </form>
           {% else %}
           <form method="post" action="{% url 'firmware_check' client.router.pk connection.pk %}" class="firmware-check-form">{% csrf_token %}<button class="firmware-check-button" type="submit">Проверить обновления</button></form>

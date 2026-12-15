@@ -17,6 +17,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_POST
 
 from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer
+from .secrets import encrypt_secret
 from .wireguard import HubError, client_config, synchronize
 
 
@@ -77,7 +78,6 @@ def rci(request, pk):
     form = RCIForm(request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
-        from .secrets import encrypt_secret
         Connection.objects.update_or_create(wg_peer=peer, defaults={
             "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
             "auth_method": data["auth_method"], "username": data["username"],

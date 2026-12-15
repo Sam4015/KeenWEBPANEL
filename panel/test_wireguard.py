@@ -206,6 +206,66 @@ class PeerTests(TestCase):
         self.assertEqual(probe_connection(c), (False, ""))
         self.assertFalse(request_router_reboot(c))
 
+    def test_loopback_rci_challenge_token_and_command_permissions(self):
+        import hashlib
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        seen = []
+
+        class FakeRouter(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body, **headers):
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_GET(self):
+                seen.append(self.path)
+                if self.path == "/auth":
+                    return self.answer(401, {}, **{"X-NDM-Realm": "keen", "X-NDM-Challenge": "nonce"})
+                if self.headers.get("X-NDMA-TKN") == "redirect":
+                    return self.answer(302, {}, Location="http://10.77.0.3/forbidden")
+                if self.headers.get("Cookie") == "sid=ok" or self.headers.get("X-NDMA-TKN") == "allowed":
+                    return self.answer(200, {"title": "5.1.9"})
+                self.answer(403, {})
+
+            def do_POST(self):
+                seen.append(self.path)
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                challenge = hashlib.md5(b"admin:keen:password", usedforsecurity=False).hexdigest()
+                digest = hashlib.sha256(("nonce" + challenge).encode()).hexdigest()
+                if self.path == "/auth" and data == {"login": "admin", "password": digest}:
+                    return self.answer(200, {}, **{"Set-Cookie": "sid=ok; Path=/"})
+                self.answer(200, {"status": "error", "error": "forbidden"})
+
+        self.post("create")
+        with ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter) as router:
+            thread = Thread(target=router.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(router.shutdown)
+
+            class LocalDial(socket.socket):
+                def connect(inner, dest):
+                    self.assertEqual(dest, ("10.77.0.2", 80))
+                    return super().connect(router.server_address)
+
+            with patch("panel.wg_transport.device_socket", LocalDial):
+                for method, password, expected in [("digest", "password", True), ("token", "allowed", True),
+                                                   ("token", "denied", False), ("token", "redirect", False)]:
+                    self.client.post(self.path + "wg/rci/", {
+                        "auth_method": method, "username": "admin", "password": password, "internal": "on", "port": 80,
+                    }, secure=True)
+                    item = Connection.objects.get()
+                    self.assertEqual(probe_connection(item)[0], expected)
+                    self.assertFalse(request_router_reboot(item))
+            self.assertNotIn("/forbidden", seen)
+            self.assertIn("/rci/system/reboot", seen)
+
     def test_app_fixed_to_own_peer(self):
         self.post("create")
         path = self.path + "wg/apps/add/"
@@ -216,8 +276,6 @@ class PeerTests(TestCase):
         for patch_data in ({"scheme": "file"}, {"port": 0}, {"port": 65536}, {}):
             self.assertEqual(self.client.post(path, {**data, **patch_data}, secure=True).status_code, 200)
         self.assertEqual(app.peer.apps.count(), 1)
-
-
 
 
 class MigrationTests(TransactionTestCase):
@@ -235,3 +293,31 @@ class MigrationTests(TransactionTestCase):
             MigrationExecutor(connection).migrate([("panel", "0012_wireguard")])
         self.assertEqual(Connection.objects.get().password, old.password)
         self.assertEqual(Connection.objects.get().router.owner, owner)
+
+
+@override_settings(**CONFIG)
+class ConcurrentPeerTests(TransactionTestCase):
+    def test_simultaneous_workers_serialize_allocations(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        start = Barrier(4)
+        owner = User.objects.create_user(username="owner")
+        routers = [Router.objects.create(owner=owner, name=str(i)) for i in range(4)]
+
+        def submit(router):
+            start.wait(timeout=10)
+            try:
+                synchronize(router, "create")
+            finally:
+                connection.close()
+
+        def apply(peers):
+            return {"public": SERVER, "stats": {p.public: [0, 0, 0] for p in peers}}
+
+        with tempfile.TemporaryDirectory() as tmp, override_settings(KEEN_WG_LOCK=Path(tmp) / "lock"), patch(
+            "panel.wireguard.reconcile", side_effect=apply
+        ), ThreadPoolExecutor(4) as pool:
+            list(pool.map(submit, routers))
+        self.assertEqual(WireGuardLease.objects.values("ip").distinct().count(), 4)
+        self.assertEqual(WireGuardPeer.objects.values("public").distinct().count(), 4)

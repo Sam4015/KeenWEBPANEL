@@ -590,6 +590,9 @@ def firmware_update(request, pk, connection_pk):
         router_id=pk,
         router__owner=request.user,
     )
+    if connection.wg_peer_id and request.POST.get("confirm") != "update":
+        messages.error(request, "Подтвердите установку обновления.")
+        return _firmware_redirect(request, pk)
     if not connection.firmware_update_available:
         messages.error(request, "Обновление не подтверждено. Сначала проверьте подключение к роутеру.")
         return _firmware_redirect(request, pk)
@@ -630,6 +633,9 @@ def router_reboot(request, pk, connection_pk):
         router_id=pk,
         router__owner=request.user,
     )
+    if connection.wg_peer_id and request.POST.get("confirm") != "reboot":
+        messages.error(request, "Подтвердите перезагрузку.")
+        return redirect("router", pk=pk)
     if request_router_reboot(connection):
         messages.success(request, f"Команда перезагрузки передана через подключение «{connection.name}».")
     else:

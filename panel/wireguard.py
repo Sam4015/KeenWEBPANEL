@@ -123,8 +123,7 @@ def record(peers, result):
         peer.registered = peer.public in result["stats"]
         if peer.registered:
             stamp, peer.rx, peer.tx = result["stats"][peer.public]
-            if stamp:
-                peer.handshake = datetime.fromtimestamp(stamp, utc.utc)
+            peer.handshake = datetime.fromtimestamp(stamp, utc.utc) if stamp else None
         else:
             peer.handshake = None
     WireGuardPeer.objects.bulk_update(peers, ["checked_at", "registered", "handshake", "rx", "tx"])
