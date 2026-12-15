@@ -1,7 +1,6 @@
 import hashlib
 import json
 import re
-import ssl
 import time
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
@@ -10,7 +9,6 @@ from urllib.request import (
     HTTPCookieProcessor,
     HTTPDigestAuthHandler,
     HTTPPasswordMgrWithDefaultRealm,
-    HTTPSHandler,
     Request,
     build_opener,
 )
@@ -19,11 +17,12 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from panel.models import Connection
+from panel.wg_transport import handlers as transport_handlers, valid_endpoint
 from panel.secrets import decrypt_secret
 
 
 def https_opener(endpoint="", username="", password="", auth_method="digest"):
-    handlers = [HTTPSHandler(context=ssl.create_default_context())]
+    handlers = transport_handlers(endpoint)
     if auth_method == "token" and password:
         opener = build_opener(*handlers)
         opener.addheaders.append(("X-NDMA-TKN", password))
@@ -47,7 +46,7 @@ def _rci_url(connection, path):
 def password_opener(endpoint, username, password):
     """Use Keenetic's interactive RCI password challenge, with legacy Digest fallback."""
     cookies = CookieJar()
-    opener = build_opener(HTTPSHandler(context=ssl.create_default_context()), HTTPCookieProcessor(cookies))
+    opener = build_opener(*transport_handlers(endpoint), HTTPCookieProcessor(cookies))
     auth_url = _endpoint_url(endpoint, "/auth")
     challenge_response = None
     try:
@@ -74,6 +73,8 @@ def password_opener(endpoint, username, password):
 
 
 def connection_opener(connection):
+    if not valid_endpoint(connection, urlsplit(connection.endpoint)):
+        raise OSError("Invalid RCI endpoint")
     password = decrypt_secret(connection.password.removeprefix("fernet$")) if connection.password else ""
     if connection.auth_method == "token":
         return https_opener(connection.endpoint, connection.username, password, "token")
@@ -84,7 +85,7 @@ def connection_opener(connection):
 
 def probe_connection(connection):
     endpoint = urlsplit(connection.endpoint)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+    if not valid_endpoint(connection, endpoint):
         return False, ""
     version_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/version", "", ""))
     try:
@@ -92,11 +93,11 @@ def probe_connection(connection):
         with opener.open(version_url, timeout=15) as response:
             data = json.loads(response.read(65536))
         if not isinstance(data, dict):
-            return True, ""
+            return not connection.wg_peer_id, ""
         version = data.get("title") or data.get("release") or ""
-        return True, str(version)[:120]
+        return bool(version) or not connection.wg_peer_id, str(version)[:120]
     except HTTPError as error:
-        return error.code in {401, 403, 429}, ""
+        return not connection.wg_peer_id and error.code in {401, 403, 429}, ""
     except (OSError, URLError, ValueError, TimeoutError):
         return False, ""
 
@@ -104,7 +105,7 @@ def probe_connection(connection):
 def probe_firmware_update(connection):
     """Compare Keenetic's latest firmware catalog entry with its installed version."""
     endpoint = urlsplit(connection.endpoint)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+    if not valid_endpoint(connection, endpoint):
         return None
 
     url = _rci_url(connection, "/rci/components/list")
@@ -174,10 +175,30 @@ def _firmware_version_key(version):
     return numbers, suffix, suffix_number
 
 
+def command_accepted(response):
+    if not 200 <= response.status < 300:
+        return False
+    body = response.read(65536)
+    try:
+        result = json.loads(body) if body else {}
+    except ValueError:
+        return False
+
+    def denied(item):
+        if isinstance(item, list):
+            return any(map(denied, item))
+        if isinstance(item, dict):
+            return (bool(item.get("error")) or item.get("status") in ("error", "failed")
+                    or any(map(denied, item.values())))
+        return False
+
+    return isinstance(result, (dict, list)) and not denied(result)
+
+
 def request_firmware_update(connection):
     """Ask the router to install its already-confirmed available update."""
     endpoint = urlsplit(connection.endpoint)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+    if not valid_endpoint(connection, endpoint):
         return False
     request = Request(
         _rci_url(connection, "/rci/system/update"),
@@ -187,6 +208,8 @@ def request_firmware_update(connection):
     )
     try:
         with connection_opener(connection).open(request, timeout=30) as response:
+            if connection.wg_peer_id:
+                return command_accepted(response)
             return 200 <= response.status < 400
     except (HTTPError, OSError, URLError, TimeoutError):
         return False
@@ -195,7 +218,7 @@ def request_firmware_update(connection):
 def request_router_reboot(connection):
     """Send the explicit RCI reboot command through this saved connection."""
     endpoint = urlsplit(connection.endpoint)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+    if not valid_endpoint(connection, endpoint):
         return False
     request = Request(
         _rci_url(connection, "/rci/system/reboot"),
@@ -205,6 +228,8 @@ def request_router_reboot(connection):
     )
     try:
         with connection_opener(connection).open(request, timeout=15) as response:
+            if connection.wg_peer_id:
+                return command_accepted(response)
             return 200 <= response.status < 400
     except (HTTPError, OSError, URLError, TimeoutError):
         return False
@@ -212,7 +237,7 @@ def request_router_reboot(connection):
 
 def probe_system(connection):
     endpoint = urlsplit(connection.endpoint)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+    if not valid_endpoint(connection, endpoint):
         return {"_error": "configuration"}
     system_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/system", "", ""))
     try:
@@ -321,7 +346,7 @@ def normalize_interfaces(data):
 
 def probe_interfaces(connection):
     endpoint = urlsplit(connection.endpoint)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+    if not valid_endpoint(connection, endpoint):
         return {"_error": "configuration"}
     try:
         opener = connection_opener(connection)
@@ -434,7 +459,10 @@ def refresh_connection(connection):
                 "invalid_response": "Роутер вернул интерфейсы в неизвестном формате",
             }.get(interfaces["_error"], "Интерфейсы роутера не получены")
     else:
-        connection.diagnostic_message = "Роутер не ответил на проверку"
+        connection.diagnostic_message = (
+            "RCI недоступен. Проверьте туннель, порт и права доступа."
+            if connection.wg_peer_id else "Роутер не ответил на проверку"
+        )
 
     connection.save(update_fields=update_fields + ["diagnostic_message"])
     return connection

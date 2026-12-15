@@ -1,0 +1,52 @@
+<section class="connection-card wg-card">
+  <div class="section-title"><h2>WireGuard</h2>
+    {% if peer %}<strong>{{ peer.state }}</strong>{% endif %}
+  </div>
+  {% if peer %}
+    <div class="wg-values">
+      <div><small>VPN IP</small><strong>{{ peer.ip }}/32</strong></div>
+      <div><small>Peer на сервере</small><strong>{{ peer.registered|yesno:"Есть,Нет" }}</strong></div>
+      <div><small>Последний handshake</small><strong>{{ peer.handshake|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
+      <div><small>RX / TX на сервере</small><strong>{{ peer.rx|filesizeformat }} / {{ peer.tx|filesizeformat }}</strong></div>
+      <div><small>Проверка туннеля</small><strong>{{ peer.checked_at|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
+      <div><small>RCI · {{ peer.rci.checked_at|date:"d.m.Y H:i"|default:"—" }}</small>
+        <strong>{% if not peer.rci %}Не настроен{% elif peer.rci.status == "offline" %}RCI недоступен{% else %}{{ peer.rci.get_status_display }}{% endif %}</strong></div>
+    </div>
+    <p class="muted">Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>
+    <div class="wg-actions">
+      <form method="post" action="{% url 'wg_action' router.pk 'download' %}">{% csrf_token %}<button class="primary">Скачать WireGuard-конфиг</button></form>
+      <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>
+      <a class="secondary button-link" href="{% url 'wg_rci' router.pk %}">Настроить RCI</a>
+      {% if peer.enabled %}
+        <form method="post" action="{% url 'wg_action' router.pk 'disable' %}" onsubmit="return confirm('Отключить туннель?')">{% csrf_token %}<button class="secondary" name="confirm" value="disable">Отключить</button></form>
+      {% else %}
+        <form method="post" action="{% url 'wg_action' router.pk 'enable' %}">{% csrf_token %}<button class="secondary">Включить</button></form>
+      {% endif %}
+      <form method="post" action="{% url 'wg_action' router.pk 'rotate' %}" onsubmit="return confirm('Отозвать ключ? Потребуется импорт нового файла.')">{% csrf_token %}<button class="secondary" name="confirm" value="rotate">Перевыпустить</button></form>
+      <form method="post" action="{% url 'wg_action' router.pk 'delete' %}" onsubmit="return confirm('Отозвать ключ и удалить настройки RCI и приложений WireGuard?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить WireGuard</button></form>
+    </div>
+    <div class="section-title"><h3>Локальные веб-приложения</h3><a class="client-manage" href="{% url 'wg_app_add' router.pk %}">＋ Добавить</a></div>
+    {% for app in peer.apps.all %}
+      <div class="wg-app">
+        <div><strong>{{ app.name }}</strong> · {{ app.scheme }}://{{ peer.ip }}:{{ app.port }}
+          <small><span class="status-led {{ app.status }}"></span>
+            {% if app.status == "online" %}Доступно{% elif app.status == "offline" %}Недоступно{% else %}Нет данных{% endif %}
+            {{ app.checked_at|date:"d.m.Y H:i" }}</small>
+        </div>
+        <div class="wg-actions">
+          {% if proxy_available and peer.registered and peer.enabled %}
+          <form method="post" target="_blank" rel="noopener" action="{% url 'wg_app_action' router.pk app.pk 'open' %}">{% csrf_token %}<button class="primary">Открыть ↗</button></form>
+          {% endif %}
+          <a class="client-manage" href="{% url 'wg_app_edit' router.pk app.pk %}">Изменить</a>
+          <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return confirm('Удалить приложение и закрыть доступ?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить</button></form>
+        </div>
+      </div>
+    {% empty %}
+      <p class="muted">Можно добавить Keenetic Web UI, AWG Manager, HydraRoute Neo или KeenLoom на VPN IP этого роутера.</p>
+    {% endfor %}
+    {% if not proxy_available %}<p class="muted">Для открытия приложений настройте HTTPS-прокси на сервере.</p>{% endif %}
+  {% elif wg_available %}
+    <p class="muted">Для подключения через NAT достаточно штатного клиента WireGuard на роутере.</p>
+    <form method="post" action="{% url 'wg_action' router.pk 'create' %}">{% csrf_token %}<button class="primary">Создать подключение WireGuard</button></form>
+  {% endif %}
+</section>

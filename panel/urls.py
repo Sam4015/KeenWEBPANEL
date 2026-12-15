@@ -3,6 +3,8 @@ import json
 from urllib.parse import urlsplit
 
 from django import forms
+from django.conf import settings
+from . import wg_views
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
@@ -232,6 +234,8 @@ def router_detail(request, pk):
     return render(request, "panel/router.html", {
         "router": router,
         "panels": panels,
+        "wg_available": bool(settings.WG_ENDPOINT),
+        "proxy_available": wg_views.proxy_enabled(),
         "client_title": primary_connection.name if primary_connection else router.name,
         "device_model": latest_model_connection.device_model if latest_model_connection else "",
     })
@@ -241,6 +245,9 @@ def router_detail(request, pk):
 @require_POST
 def router_delete(request, pk):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
+    if hasattr(router, "wg"):
+        messages.error(request, "Сначала удалите WireGuard, чтобы отозвать ключ на сервере.")
+        return redirect("router", pk=pk)
     router_name = router.name
     # PanelLink uses SET_NULL for router references; remove the client's links
     # explicitly so deletion does not leave orphaned panels behind.
@@ -446,6 +453,8 @@ def connection_add(request, pk):
 def connection_edit(request, pk, connection_pk):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
     connection = get_object_or_404(router.connections.all(), pk=connection_pk)
+    if connection.wg_peer_id:
+        return redirect("wg_rci", pk=pk)
     form = ConnectionForm(request.POST or None, instance=connection)
     if request.method == "POST" and form.is_valid():
         connection = form.save()
@@ -664,6 +673,11 @@ def settings_view(request):
 
 
 urlpatterns = [
+    path("routers/<int:pk>/wg/rci/", must_rotate(wg_views.rci), name="wg_rci"),
+    path("routers/<int:pk>/wg/apps/add/", must_rotate(wg_views.app_edit), name="wg_app_add"),
+    path("routers/<int:pk>/wg/apps/<int:app_pk>/", must_rotate(wg_views.app_edit), name="wg_app_edit"),
+    path("routers/<int:pk>/wg/apps/<int:app_pk>/<str:operation>/", must_rotate(wg_views.app_action), name="wg_app_action"),
+    path("routers/<int:pk>/wg/<str:operation>/", must_rotate(wg_views.action), name="wg_action"),
     path("login/", login_view, name="login"),
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),
     path("password/", change_password, name="change_password"),

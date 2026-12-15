@@ -1,0 +1,137 @@
+import hashlib
+import secrets
+import uuid
+from datetime import timedelta
+from urllib.parse import urlsplit
+
+from cryptography.fernet import InvalidToken
+from django import forms
+from django.conf import settings
+from django.contrib import messages
+from django.db import IntegrityError, transaction
+from django.http import HttpResponse, HttpResponseBadRequest
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
+from django.views.decorators.http import require_POST
+
+from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer
+from .wireguard import HubError, client_config, synchronize
+
+
+def proxy_enabled():
+    domain, host = settings.WG_PROXY_DOMAIN, settings.WG_PANEL_HOST
+    return bool(DOMAIN_RE.fullmatch(domain) and DOMAIN_RE.fullmatch(host)
+                and host != domain and not host.endswith("." + domain)
+                and not domain.endswith("." + host))
+
+
+@require_POST
+@never_cache
+@sensitive_variables()
+def action(request, pk, operation):
+    router = get_object_or_404(Router, owner=request.user, pk=pk)
+    if operation in {"disable", "delete", "rotate"} and request.POST.get("confirm") != operation:
+        return HttpResponseBadRequest("Подтвердите действие.")
+    try:
+        if operation in {"download", "refresh"}:
+            public = synchronize()
+            if operation == "download":
+                peer = get_object_or_404(WireGuardPeer, router=router)
+                response = HttpResponse(client_config(peer, public), content_type="application/octet-stream")
+                response["Content-Disposition"] = f'attachment; filename="keen-{pk}.conf"'
+                return response
+        else:
+            synchronize(router, operation)
+        messages.success(request, "Состояние WireGuard обновлено.")
+    except HubError as exc:
+        messages.error(request, str(exc))
+    except InvalidToken:
+        messages.error(request, "Не удалось расшифровать ключ. Проверьте резервную копию секрета панели.")
+    return redirect("router", pk=pk)
+
+
+class RCIForm(forms.Form):
+    port = forms.IntegerField(label="Порт HTTP на VPN IP", min_value=1, max_value=65535, initial=80)
+    auth_method = forms.ChoiceField(label="Авторизация RCI", choices=Connection.AuthMethod.choices)
+    username = forms.CharField(label="Логин для пароля", required=False, max_length=150)
+    password = forms.CharField(label="Пароль или токен", widget=forms.PasswordInput,
+                               strip=False, max_length=255)
+    internal = forms.BooleanField(label="Разрешить HTTP только внутри WireGuard для этого роутера")
+
+    def clean(self):
+        data = super().clean()
+        if data.get("auth_method") == "digest" and not data.get("username"):
+            self.add_error("username", "Укажите логин.")
+        return data
+
+
+@sensitive_post_parameters("password")
+def rci(request, pk):
+    peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
+    initial = {}
+    if hasattr(peer, "rci"):
+        initial = {"port": urlsplit(peer.rci.endpoint).port, "auth_method": peer.rci.auth_method,
+                   "username": peer.rci.username}
+    form = RCIForm(request.POST or None, initial=initial)
+    if request.method == "POST" and form.is_valid():
+        data = form.cleaned_data
+        from .secrets import encrypt_secret
+        Connection.objects.update_or_create(wg_peer=peer, defaults={
+            "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
+            "auth_method": data["auth_method"], "username": data["username"],
+            "password": "fernet$" + encrypt_secret(data["password"]),
+            "endpoint": f'http://{peer.ip}:{data["port"]}', "status": "unknown",
+            "checked_at": None, "diagnostic_message": "", "firmware_update_available": None,
+        })
+        return redirect("router", pk=pk)
+    return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
+
+
+class AppForm(forms.ModelForm):
+    port = forms.IntegerField(label="Порт", min_value=1, max_value=65535)
+
+    class Meta:
+        model = LocalApp
+        fields = ["name", "scheme", "port"]
+        help_texts = {"port": "Например, Keenetic Web UI — 80, AWG Manager — 2222. "
+                              "Сервис должен слушать на VPN IP. HTTPS требует доверенный сертификат на IP."}
+
+
+def app_edit(request, pk, app_pk=None):
+    peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
+    app = get_object_or_404(peer.apps, pk=app_pk) if app_pk else LocalApp(peer=peer)
+    form = AppForm(request.POST or None, instance=app)
+    if request.method == "POST" and form.is_valid():
+        try:
+            with transaction.atomic():
+                if app_pk:
+                    ProxyGrant.objects.filter(app=app).delete()
+                app.status, app.checked_at = "unknown", None
+                form.save()
+            return redirect("router", pk=pk)
+        except IntegrityError:
+            form.add_error("port", "Такой адрес уже зарегистрирован.")
+    return render(request, "panel/form.html", {"title": f"Веб-приложение · {peer.ip}", "form": form})
+
+
+@require_POST
+@never_cache
+@sensitive_variables()
+def app_action(request, pk, app_pk, operation):
+    app = get_object_or_404(LocalApp, pk=app_pk, peer__router_id=pk, peer__router__owner=request.user)
+    if operation == "delete" and request.POST.get("confirm") == operation:
+        app.delete()
+        return redirect("router", pk=pk)
+    if (operation != "open" or not proxy_enabled() or not app.peer.enabled
+            or not app.peer.registered or not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST):
+        return HttpResponseBadRequest("Проверьте доступность WireGuard и домены прокси.")
+    ticket = secrets.token_urlsafe(32)
+    grant = ProxyGrant.objects.create(
+        app=app, session_id=request.session.session_key, host_id=uuid.uuid4(),
+        digest=hashlib.sha256(ticket.encode()).hexdigest(),
+        expires=timezone.now() + timedelta(seconds=45))
+    return render(request, "panel/proxy_entry.html", {
+        "host": f"{grant.host_id.hex}.{settings.WG_PROXY_DOMAIN}", "ticket": ticket,
+    })

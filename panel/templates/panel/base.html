@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Keenetic{% endblock %} · Keenetic</title>
-<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=firmware-status-20261214-v1">
+<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=wireguard-1">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){}</script>
 </head>
 <body>
@@ -45,6 +45,14 @@
     {{ client_create_form.as_p }}
     <div class="client-dialog-actions"><button class="secondary" type="button" data-close-client-dialog>Отмена</button><button class="primary" type="submit">Создать клиента</button></div>
   </form>
+  {% if wg_available %}
+  <details class="form-card"><summary>Добавить без публичного адреса через WireGuard</summary>
+    <form method="post" action="{% url 'router_add' %}">{% csrf_token %}
+      <label>Название клиента <input name="name" maxlength="100" required></label>
+      <button class="primary">Создать и перейти к настройке</button>
+    </form>
+  </details>
+  {% endif %}
 </dialog>
 {% endif %}
 <script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8" defer></script>
