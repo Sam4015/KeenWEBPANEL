@@ -18,6 +18,7 @@ from django.views.decorators.http import require_POST
 
 from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
+from .wg_auth import seal_credentials
 from .wireguard import HubError, client_config, synchronize
 
 
@@ -117,15 +118,32 @@ def rci(request, pk):
 class AppForm(forms.ModelForm):
     port = forms.IntegerField(
         label="Порт", min_value=1, max_value=65535,
-        help_text="Сервис должен слушать на VPN IP. Для HTTPS нужен доверенный сертификат на этот IP.",
+        help_text="Любой порт от 1 до 65535. Сервис должен отвечать на VPN IP. "
+                  "Для HTTPS нужен доверенный сертификат на этот IP.",
     )
+    login = forms.CharField(label="Логин приложения", required=False, max_length=150,
+                            widget=forms.TextInput(attrs={"autocomplete": "off"}))
+    password = forms.CharField(label="Пароль приложения", required=False, strip=False, max_length=512,
+                               widget=forms.PasswordInput(attrs={"autocomplete": "new-password"}))
 
     class Meta:
         model = LocalApp
-        fields = ["name", "scheme", "port"]
+        fields = ["name", "scheme", "port", "login_mode", "login", "password"]
+        widgets = {"login_mode": forms.Select(attrs={"data-wg-login": ""})}
+        help_texts = {"login_mode": "Выберите способ входа только для доверенного сервиса. "
+                                    "При открытии сервер передаст ему сохранённые данные через WireGuard."}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Forms opened before the upgrade did not include a login mode.
+        if self.is_bound and "login_mode" not in self.data:
+            self.data = self.data.copy()
+            self.data["login_mode"] = self.instance.login_mode
+        if self.instance.encrypted_credentials:
+            self.fields["login"].help_text = (
+                "Данные сохранены. Оставьте оба поля пустыми, чтобы сохранить их. "
+                "«Без автовхода» удалит их."
+            )
         self.port_defaults = {}
         if self.instance._state.adding:
             self.port_defaults = {"HydraRoute": 2000, "HydraRoute Neo": 2000, "AWG Manager": 2222}
@@ -143,7 +161,39 @@ class AppForm(forms.ModelForm):
                 return default
         raise forms.ValidationError("Укажите порт приложения.")
 
+    def clean(self):
+        data = super().clean()
+        mode = data.get("login_mode")
+        if not mode or mode == LocalApp.LoginMode.MANUAL:
+            return data
+        login, password = data.get("login"), data.get("password")
+        if mode == LocalApp.LoginMode.BASIC and login and ":" in login:
+            self.add_error("login", "Логин HTTP Basic не может содержать двоеточие.")
+        if login or password:
+            if not login and "login" not in self.errors:
+                self.add_error("login", "Укажите логин приложения.")
+            if not password and "password" not in self.errors:
+                self.add_error("password", "Укажите пароль приложения.")
+        elif not self.instance.encrypted_credentials:
+            self.add_error("password", "Для автовхода нужны логин и пароль приложения.")
+        elif {"scheme", "port", "login_mode"}.intersection(self.changed_data):
+            self.add_error("password", "Для нового адреса или способа входа заново введите логин и пароль.")
+        return data
 
+    @sensitive_variables()
+    def save(self, commit=True):
+        app = super().save(commit=False)
+        if app.login_mode == LocalApp.LoginMode.MANUAL:
+            app.encrypted_credentials = ""
+        elif self.cleaned_data["password"]:
+            app.encrypted_credentials = seal_credentials(app, self.cleaned_data["login"], self.cleaned_data["password"])
+        if commit:
+            app.save()
+        return app
+
+
+@never_cache
+@sensitive_post_parameters("login", "password")
 def app_edit(request, pk, app_pk=None):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     app = get_object_or_404(peer.apps, pk=app_pk) if app_pk else LocalApp(peer=peer)

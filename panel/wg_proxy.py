@@ -1,9 +1,10 @@
 """Dedicated HTTPS vhosts behind a loopback-only TLS terminator, never Django paths."""
 import asyncio
 import hashlib
+import json
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from http.cookies import SimpleCookie, CookieError
 from urllib.parse import urljoin, urlsplit
@@ -17,6 +18,9 @@ from django.utils import timezone
 from yarl import URL
 
 from .models import ProxyGrant
+from .secrets import encrypt_secret
+from .wg_auth import (SESSION_MODES, LoginError, Mode, credentials, login, session_cookies,
+                      update_cookies, upstream_headers)
 from .wg_transport import device_socket, target
 from .wg_views import proxy_enabled
 
@@ -25,10 +29,10 @@ APP = "__Host-up-"
 ENTRY = "/.keen-entry"
 MAX_BODY = 16 * 1024 * 1024
 REQUEST_HEADERS = ("Accept", "Accept-Language", "Authorization", "Content-Type", "Range",
-                   "X-Requested-With", "X-NDMA-TKN", "X-CSRFToken", "X-CSRF-Token", "If-Match")
+                   "X-Requested-With", "X-NDMA-TKN", "X-CSRF", "X-CSRFToken", "X-CSRF-Token", "If-Match")
 RESPONSE_HEADERS = ("Content-Type", "Content-Disposition", "Content-Range", "Content-Encoding",
                     "Accept-Ranges", "ETag", "WWW-Authenticate", "X-NDM-Realm", "X-NDM-Challenge", "X-Detail")
-SECURITY = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+SECURITY = {"Cache-Control": "private, no-store", "Referrer-Policy": "same-origin",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; "
                                        "connect-src 'self'; object-src 'none'",
@@ -39,6 +43,9 @@ SECURITY = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referre
 class Route:
     origin: str
     upstream: str
+    mode: str = Mode.MANUAL
+    host_id: str = ""
+    auth: tuple | dict | None = field(default=None, repr=False, compare=False)
 
 
 @sync_to_async
@@ -66,7 +73,24 @@ def authorize(host_id, token, issue=None):
                 redeemed=True, expires=now + timedelta(minutes=15),
                 digest=hashlib.sha256(issue.encode()).hexdigest()):
             return None
-    return Route(f"https://{host_id}.{settings.WG_PROXY_DOMAIN}", upstream)
+    mode = grant.app.login_mode
+    auth = None
+    if mode == Mode.BASIC or (mode in SESSION_MODES and issue is not None):
+        auth = credentials(grant.app)
+    elif mode in SESSION_MODES:
+        auth = session_cookies(host_id, grant.encrypted_session)
+    elif mode != Mode.MANUAL:
+        raise LoginError()
+    return Route(f"https://{host_id}.{settings.WG_PROXY_DOMAIN}", upstream, mode, host_id, auth)
+
+
+@sync_to_async
+def save_session(host_id, values):
+    close_old_connections()
+    sealed = encrypt_secret(json.dumps([host_id, values]))
+    if not ProxyGrant.objects.filter(host_id=host_id, redeemed=True, expires__gt=timezone.now()).update(
+            encrypted_session=sealed):
+        raise web.HTTPForbidden()
 
 
 def client():
@@ -107,12 +131,15 @@ def app_headers(request, route):
         headers["Origin"] = route.upstream
     if "Referer" in request.headers:
         headers["Referer"] = route.upstream + "/"
-    cookies = SimpleCookie()
-    for name, value in request.cookies.items():
-        if name.startswith(APP) and len(name) > len(APP):
-            cookies[name[len(APP):]] = value
-    if cookies:
-        headers["Cookie"] = cookies.output(header="", sep=";").strip()
+    if route.mode == Mode.MANUAL:
+        cookies = SimpleCookie()
+        for name, value in request.cookies.items():
+            if name.startswith(APP) and len(name) > len(APP):
+                cookies[name[len(APP):]] = value
+        if cookies:
+            headers["Cookie"] = cookies.output(header="", sep=";").strip()
+    else:
+        upstream_headers(route.mode, route.auth, headers)
     return headers
 
 
@@ -138,6 +165,8 @@ async def exchange(request, route, path, headers):
                                     headers=headers, data=body or None, allow_redirects=False) as result:
             if result.status == 101:
                 raise web.HTTPBadGateway()
+            if route.mode == Mode.BASIC and result.status == 401:
+                raise LoginError()
             out = {k: result.headers[k] for k in RESPONSE_HEADERS if k in result.headers}
             if "Location" in result.headers:
                 out["Location"] = safe_location(route, path, result.headers["Location"])
@@ -146,7 +175,13 @@ async def exchange(request, route, path, headers):
                 "connect-src 'self'", "connect-src 'self' " + route.origin.replace("https:", "wss:"))
             response = web.StreamResponse(status=result.status, headers={**out, **SECURITY,
                                           "Content-Security-Policy": policy})
-            set_cookies(response, result)
+            if route.mode in SESSION_MODES:
+                values = route.auth.copy()
+                update_cookies(result, values, response, route.mode)
+                if values != route.auth:
+                    await save_session(route.host_id, values)
+            elif route.mode == Mode.MANUAL:
+                set_cookies(response, result)
             await response.prepare(request)
             async for chunk in result.content.iter_chunked(65536):
                 await response.write(chunk)
@@ -196,16 +231,33 @@ async def entry(request, host_id):
             or request.content_type != "application/x-www-form-urlencoded"):
         raise web.HTTPForbidden()
     token = secrets.token_urlsafe(32)
-    if not await authorize(host_id, (await request.post()).get("ticket", ""), token):
+    route = await authorize(host_id, (await request.post()).get("ticket", ""), token)
+    if not route:
         raise web.HTTPForbidden()
     response = web.Response(text='<!doctype html><meta charset="utf-8"><a href="/">Открыть</a>'
                                  '<script>location.replace("/")</script>',
                             content_type="text/html", headers=SECURITY)
+    if route.mode in SESSION_MODES:
+        async with client() as upstream:
+            values = await login(upstream, route, response)
+        await save_session(host_id, values)
     response.set_cookie(AUTH, token, secure=True, httponly=True, samesite="Strict", max_age=900, path="/")
     return response
 
 
 async def gateway(request):
+    try:
+        return await dispatch(request)
+    except LoginError:
+        return web.Response(status=502, headers=SECURITY, text=(
+            "Не удалось войти в приложение. Проверьте способ входа, логин и пароль в карточке роутера."
+        ))
+    except (ClientError, asyncio.TimeoutError, OSError, ValueError, CookieError):
+        return web.Response(status=502, headers=SECURITY,
+                            text="Нет ответа от приложения. Проверьте подключение, протокол и порт.")
+
+
+async def dispatch(request):
     host = request.headers.get("Host", "")
     match = re.fullmatch(r"([0-9a-f]{32})\." + re.escape(settings.WG_PROXY_DOMAIN), host)
     if (not match or not proxy_enabled() or request.headers.getall("X-Forwarded-Proto", []) != ["https"]
@@ -227,13 +279,10 @@ async def gateway(request):
     if ((origin is not None or upgrade or request.method not in ("GET", "HEAD")) and origin != route.origin
             or request.headers.get("Sec-Fetch-Site", "same-origin") not in {"none", "same-origin"}):
         raise web.HTTPForbidden()
-    try:
-        headers = app_headers(request, route)
-        if upgrade:
-            return await websocket(request, route, path, headers, host_id, token)
-        return await exchange(request, route, path, headers)
-    except (ClientError, asyncio.TimeoutError, OSError, ValueError, CookieError):
-        raise web.HTTPBadGateway() from None
+    headers = app_headers(request, route)
+    if upgrade:
+        return await websocket(request, route, path, headers, host_id, token)
+    return await exchange(request, route, path, headers)
 
 
 def application():

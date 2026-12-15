@@ -79,6 +79,16 @@ class WireGuardPeer(models.Model):
 
 
 class LocalApp(models.Model):
+    class LoginMode(models.TextChoices):
+        MANUAL = "manual", "Без автовхода"
+        BASIC = "basic", "HTTP Basic"
+        AWG = "awg", "AWG Manager · Keenetic"
+        AWG_ENTWARE = "awg_entware", "AWG Manager · Entware"
+        HYDRA = "hydra", "HydraRoute Neo · HRweb"
+
+    login_mode = models.CharField("Вход в приложение", max_length=16, choices=LoginMode.choices,
+                                  default=LoginMode.MANUAL)
+    encrypted_credentials = models.TextField(blank=True, editable=False)
     peer = models.ForeignKey(WireGuardPeer, related_name="apps", on_delete=models.CASCADE)
     name = models.CharField("Название", max_length=100)
     scheme = models.CharField("Протокол", max_length=5, choices=[("http", "HTTP"), ("https", "HTTPS")])
@@ -93,6 +103,7 @@ class LocalApp(models.Model):
 
 
 class ProxyGrant(models.Model):
+    encrypted_session = models.TextField(blank=True, editable=False)
     app = models.ForeignKey(LocalApp, on_delete=models.CASCADE)
     session = models.ForeignKey("sessions.Session", on_delete=models.CASCADE)
     host_id = models.UUIDField(unique=True)

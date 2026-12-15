@@ -304,6 +304,22 @@ class PeerTests(TestCase):
 
 
 class MigrationTests(TransactionTestCase):
+    def test_app_login_migration_preserves_existing_panels(self):
+        owner = User.objects.create_user(username="legacy")
+        router = Router.objects.create(owner=owner, name="existing")
+        peer = WireGuardPeer.objects.create(router=router, public=KEY)
+        previous = [("panel", "0012_wireguard")]
+        try:
+            executor = MigrationExecutor(connection)
+            executor.migrate(previous)
+            old_app = executor.loader.project_state(previous).apps.get_model("panel", "LocalApp")
+            old_app.objects.create(peer_id=peer.pk, name="Custom", scheme="http", port=8081)
+        finally:
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes())
+        app = peer.apps.get()
+        self.assertEqual((app.port, app.login_mode, app.encrypted_credentials), (8081, "manual", ""))
+
     def test_reverse_preserves_legacy_data_only(self):
         owner = User.objects.create_user(username="legacy")
         router = Router.objects.create(owner=owner, name="existing")
@@ -315,7 +331,8 @@ class MigrationTests(TransactionTestCase):
         try:
             MigrationExecutor(connection).migrate([("panel", "0011_connection_hide_inactive_interfaces")])
         finally:
-            MigrationExecutor(connection).migrate([("panel", "0012_wireguard")])
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes())
         self.assertEqual(Connection.objects.get().password, old.password)
         self.assertEqual(Connection.objects.get().router.owner, owner)
 

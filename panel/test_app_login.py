@@ -1,0 +1,196 @@
+"""Login tests use disposable local HTTP/WS servers, never real router passwords."""
+import base64
+import re
+import socket
+from unittest.mock import patch
+
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
+from asgiref.sync import async_to_sync
+from django.test import TransactionTestCase, override_settings
+
+from .models import LocalApp, ProxyGrant, Router, User, WireGuardLease, WireGuardPeer
+from .test_wireguard import CONFIG, KEY
+from .wg_auth import LoginError, credentials
+from .wg_proxy import AUTH, ENTRY, application, probe
+
+PASSWORD = "private+&= password Ф"
+
+
+@override_settings(**CONFIG)
+class AppLoginTests(TransactionTestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="owner")
+        self.client.force_login(self.owner)
+        self.router = Router.objects.create(owner=self.owner, name="router")
+        WireGuardLease.objects.create(router=self.router, ip="10.77.0.2")
+        self.peer = WireGuardPeer.objects.create(router=self.router, registered=True, public=KEY)
+        self.path = f"/routers/{self.router.pk}/wg/apps/"
+        self.data = {"name": "Other", "port": "4321", "scheme": "http", "login_mode": "basic",
+                     "login": "test-user", "password": PASSWORD}
+
+    def create(self, **overrides):
+        data = {**self.data, **overrides}
+        self.assertEqual(self.client.post(self.path + "add/", data, secure=True).status_code, 302)
+        return self.peer.apps.select_related("peer__router__wireguardlease").get(port=data["port"])
+
+    def ticket(self, app):
+        response = self.client.post(f"{self.path}{app.pk}/open/", secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+        self.assertNotContains(response, PASSWORD)
+        html = response.content.decode()
+        return (re.search('action="https://([^/]+)', html)[1],
+                re.search('name="ticket" value="([^"]+)"', html)[1])
+
+    def test_create_keep_rebind_remove_and_revoke(self):
+        app = self.create()
+        self.assertEqual(credentials(app), ("test-user", PASSWORD))
+        encrypted = app.encrypted_credentials
+        self.assertNotIn(PASSWORD, encrypted)
+        self.assertNotIn("test-user", encrypted)
+        self.ticket(app)
+        url = f"{self.path}{app.pk}/"
+        for page in [url, f"/routers/{self.router.pk}/"]:
+            response = self.client.get(page, secure=True)
+            for value in [encrypted, "test-user", PASSWORD]:
+                self.assertNotContains(response, value)
+        data = {**self.data, "name": "Changed", "login": "", "password": ""}
+        self.assertEqual(self.client.post(url, data, secure=True).status_code, 302)
+        app.refresh_from_db()
+        self.assertEqual(app.encrypted_credentials, encrypted)
+        self.assertFalse(ProxyGrant.objects.exists())
+        for change in ({"login_mode": "awg"}, {"scheme": "https"}, {"port": "2222"}, {"login": "other"}):
+            self.assertIn("password", self.client.post(url, {**data, **change}, secure=True).context["form"].errors)
+        app.port = 5432
+        with self.assertRaises(LoginError):
+            credentials(app)
+        self.client.post(url, {**self.data, "login_mode": "manual"}, secure=True)
+        app.refresh_from_db()
+        self.assertEqual(app.encrypted_credentials, "")
+        self.assertEqual(app.login_mode, "manual")
+
+    def test_input_validation_and_ownership(self):
+        for change in ({"login": ""}, {"password": ""}, {"login": "a:b"}, {"login_mode": "unknown"},
+                       {"port": "65536"}):
+            response = self.client.post(self.path + "add/", {**self.data, **change}, secure=True)
+            self.assertTrue(response.context["form"].errors)
+            self.assertNotContains(response, "private+")
+        self.assertFalse(LocalApp.objects.exists())
+        app = self.create(port="65535")
+        self.client.force_login(User.objects.create_user(username="other"))
+        for path in (f"{app.pk}/", f"{app.pk}/open/", "add/"):
+            self.assertEqual(self.client.post(self.path + path, self.data, secure=True).status_code, 404)
+
+    def test_server_login(self):
+        for port, mode in enumerate(["basic", "awg", "awg_entware", "hydra"], 4120):
+            with self.subTest(mode=mode):
+                app = self.create(port=port, login_mode=mode)
+                async_to_sync(self.exercise)(app, *self.ticket(app))
+
+    def test_reject_bad_login_response_and_external_redirect(self):
+        app = self.create(login_mode="awg")
+        for failure in ("redirect", "denied", "empty", "wrong-cookie", "bad-json"):
+            with self.subTest(failure=failure):
+                async_to_sync(self.exercise)(app, *self.ticket(app), failure=failure)
+
+    def test_wrong_key_fails_before_network(self):
+        app = self.create(login_mode="hydra")
+        app.encrypted_credentials = "damaged"
+        app.save()
+        async_to_sync(self.exercise)(app, *self.ticket(app), failure="corrupt")
+
+    async def exercise(self, app, host, ticket, failure=None):
+        mode = app.login_mode
+        requests = []
+        login_path = "/login" if mode == "hydra" else "/api/auth/login"
+        origin = "https://" + host
+
+        async def service(req):
+            requests.append((req.path, req.headers, req.cookies))
+            if req.path == login_path:
+                if failure == "redirect":
+                    raise web.HTTPFound("http://10.77.0.3/deny")
+                if failure == "denied":
+                    return web.Response(status=401, text=PASSWORD)
+                if failure == "bad-json":
+                    return web.Response(text=PASSWORD)
+                if failure == "empty":
+                    return web.json_response({"success": True})
+                if mode == "hydra":
+                    self.assertEqual(dict(await req.post()), {"login": "test-user", "password": PASSWORD})
+                else:
+                    self.assertEqual(await req.json(), {"login": "test-user", "password": PASSWORD,
+                                                        "method": "entware" if mode == "awg_entware" else "router"})
+                response = web.json_response({"success": True})
+                if mode == "hydra":
+                    response.set_cookie("sid", "hr-session", httponly=True)
+                    response.set_cookie("csrf", "csrf-only")
+                else:
+                    response.set_cookie("other" if failure else "awg_session", "awg-secret", httponly=True)
+                return response
+            if req.path == "/ws":
+                ws = web.WebSocketResponse()
+                await ws.prepare(req)
+                await ws.send_str("connected")
+                await ws.close()
+                return ws
+            response = web.Response(text="panel")
+            if req.path == "/api" and mode == "hydra":
+                response.set_cookie("sid", "hr-renewed", httponly=True)
+            return response
+
+        server = web.Application()
+        server.router.add_route("*", "/{path:.*}", service)
+        async with TestServer(server) as local, TestServer(application()) as gateway, ClientSession() as browser:
+            class LocalDial(socket.socket):
+                def connect(inner, dest):
+                    self.assertEqual(dest, ("10.77.0.2", app.port))
+                    return super().connect((local.host, local.port))
+
+            headers = {"Host": host, "X-Forwarded-Proto": "https"}
+            auth = dict(headers, Origin="https://" + CONFIG["WG_PANEL_HOST"])
+            with patch("panel.wg_proxy.device_socket", LocalDial):
+                self.assertTrue(await probe(app))
+                self.assertEqual(len(requests), 1)
+                self.assertNotIn("Authorization", requests.pop()[1])
+                entry = await browser.post(gateway.make_url(ENTRY), data={"ticket": ticket}, headers=auth)
+                text = await entry.text()
+                for value in ["private+", "test-user", "hr-session", "awg-secret"]:
+                    self.assertNotIn(value, text + str(entry.headers))
+                self.assertEqual((await browser.post(gateway.make_url(ENTRY), data={"ticket": ticket},
+                                                     headers=auth)).status, 403)
+                if failure:
+                    self.assertEqual(entry.status, 502)
+                    self.assertNotIn(AUTH, entry.cookies)
+                    self.assertEqual(len(requests), 0 if failure == "corrupt" else 1)
+                    return
+                self.assertEqual(entry.status, 200)
+                if mode == "hydra":
+                    self.assertEqual(entry.cookies["csrf"].value, "csrf-only")
+                    self.assertTrue(entry.cookies["csrf"]["secure"])
+                self.assertEqual([r[0] for r in requests], [] if mode == "basic" else [login_path])
+                if requests:
+                    grant = await ProxyGrant.objects.aget(host_id=host.split(".")[0])
+                    self.assertTrue(grant.encrypted_session)
+                    self.assertNotIn("hr-session", grant.encrypted_session)
+                    self.assertNotIn("awg-secret", grant.encrypted_session)
+                    self.assertEqual(requests[0][1]["Origin"], f"http://10.77.0.2:{app.port}")
+                headers.update({"Cookie": f"{AUTH}={entry.cookies[AUTH].value}; __Host-up-sid=fake",
+                                "Authorization": "Basic wrong", "Origin": origin, "X-CSRF": "csrf-only"})
+                self.assertEqual((await browser.get(gateway.make_url("/"), headers=headers)).status, 200)
+                response = await browser.post(gateway.make_url("/api"), headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assertNotIn("hr-renewed", str(response.headers))
+                async with browser.ws_connect(gateway.make_url("/ws"), headers=headers) as ws:
+                    self.assertEqual(await ws.receive_str(timeout=2), "connected")
+                self.assertEqual([r[0] for r in requests[-3:]], ["/", "/api", "/ws"])
+                for path, hdr, cookies in requests[-3:]:
+                    if mode == "basic":
+                        self.assertEqual(hdr["Authorization"],
+                                         "Basic " + base64.b64encode(("test-user:" + PASSWORD).encode()).decode())
+                    else:
+                        self.assertNotIn("Authorization", hdr)
+                        if mode == "hydra":
+                            self.assertEqual(cookies["sid"], "hr-renewed" if path == "/ws" else "hr-session")
+                            self.assertEqual(hdr["X-CSRF"], "csrf-only")
+                        else:
+                            self.assertEqual(cookies["awg_session"], "awg-secret")

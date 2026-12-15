@@ -29,6 +29,7 @@
     {% for app in peer.apps.all %}
       <div class="wg-app">
         <div><strong>{{ app.name }}</strong> · {{ app.scheme }}://{{ peer.ip }}:{{ app.port }}
+          {% if app.login_mode != "manual" %}<small>Автовход · {{ app.get_login_mode_display }}</small>{% endif %}
           <small><span class="status-led {{ app.status }}"></span>
             {% if app.status == "online" %}Доступно{% elif app.status == "offline" %}Недоступно{% else %}Нет данных{% endif %}
             {{ app.checked_at|date:"d.m.Y H:i" }}</small>
