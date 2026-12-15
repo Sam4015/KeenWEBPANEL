@@ -4,6 +4,13 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
+def remove_internal_connections(apps, schema_editor):
+    # Old versions cannot enforce the device binding for these rows.
+    apps.get_model("panel", "Connection").objects.using(
+        schema_editor.connection.alias
+    ).filter(wg_peer__isnull=False).delete()
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -68,6 +75,7 @@ class Migration(migrations.Migration):
             name='wg_peer',
             field=models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='rci', to='panel.wireguardpeer'),
         ),
+        migrations.RunPython(migrations.RunPython.noop, remove_internal_connections),
         migrations.AddConstraint(
             model_name='localapp',
             constraint=models.UniqueConstraint(fields=('peer', 'scheme', 'port'), name='unique_peer_service'),

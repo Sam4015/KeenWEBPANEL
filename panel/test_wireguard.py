@@ -11,7 +11,9 @@ from urllib.error import HTTPError
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from django.core.management import call_command
-from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from deploy.wireguard import hub
@@ -172,7 +174,7 @@ class PeerTests(TestCase):
         self.assertEqual(WireGuardPeer.objects.get().public, old)
         self.assertEqual(list(self.kernel), [old])
 
-    def test_rcI_and_handshake_independent(self):
+    def test_rci_and_handshake_independent(self):
         self.stamp = int(time.time())
         self.post("create")
         data = {"auth_method": "token", "port": 80, "password": "test-token"}
@@ -214,3 +216,22 @@ class PeerTests(TestCase):
         for patch_data in ({"scheme": "file"}, {"port": 0}, {"port": 65536}, {}):
             self.assertEqual(self.client.post(path, {**data, **patch_data}, secure=True).status_code, 200)
         self.assertEqual(app.peer.apps.count(), 1)
+
+
+
+
+class MigrationTests(TransactionTestCase):
+    def test_reverse_preserves_legacy_data_only(self):
+        owner = User.objects.create_user(username="legacy")
+        router = Router.objects.create(owner=owner, name="existing")
+        old = Connection.objects.create(router=router, name="legacy", method="direct",
+                                        endpoint="https://existing.example.com", password="old")
+        peer = WireGuardPeer.objects.create(router=router, public=KEY)
+        Connection.objects.create(router=router, wg_peer=peer, name="internal",
+                                  method="vpn", endpoint="http://10.77.0.2:80")
+        try:
+            MigrationExecutor(connection).migrate([("panel", "0011_connection_hide_inactive_interfaces")])
+        finally:
+            MigrationExecutor(connection).migrate([("panel", "0012_wireguard")])
+        self.assertEqual(Connection.objects.get().password, old.password)
+        self.assertEqual(Connection.objects.get().router.owner, owner)
