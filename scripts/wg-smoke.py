@@ -1,6 +1,7 @@
 """Ephemeral Linux network namespace test. No production config, interfaces or credentials."""
 from contextlib import ExitStack, contextmanager
 import importlib.util
+import json
 import os
 import sqlite3
 import socket
@@ -83,6 +84,7 @@ def lan_probe(hub, clients, peers):
     tool.STATE = hub.STATE.parent
     (tool.STATE / "lock").touch()
     tool.DB = tool.STATE / "test.sqlite3"
+    tool.DB.unlink(missing_ok=True)
     db = sqlite3.connect(tool.DB)
     db.executescript("""
         CREATE TABLE panel_router(id, name);
@@ -130,6 +132,44 @@ with socket.create_server(("192.168.1.1", 2222)) as server:
         assert run("ip", "-4", "route", "show", "table", "all") == before
     finally:
         run("ip", "route", "del", "default", "via", "192.0.2.2")
+
+
+def connected_return_path(hub, clients, net, peers):
+    """Test the /24 hypothesis on Linux only, leaving shipped configs intact."""
+    client = clients[0]
+    host = f"{net[1]}/32"
+    vpn = str(net[2])
+    peer = run(*client, "wg", "show", "wg-test", "allowed-ips").split()
+    assert len(peer) == 2 and peer[1] == host
+    run(*client, "ip", "route", "add", "default", "via", "172.16.0.1")
+    default = run(*client, "ip", "route", "show", "default")
+
+    def reply_device():
+        route, = json.loads(run(*client, "ip", "-j", "route", "get", str(net[1]), "from", "192.168.1.1"))
+        return route["dev"]
+
+    assert reply_device() == "wg-test"
+    run(*client, "ip", "route", "del", host, "dev", "wg-test")
+    assert reply_device() == "wan"
+    print("Control: /32 without static route sends LAN replies towards WAN")
+    run(*client, "ip", "address", "del", vpn + "/32", "dev", "wg-test")
+    run(*client, "ip", "address", "add", f"{vpn}/{net.prefixlen}", "dev", "wg-test")
+    for attempt in range(2):
+        if attempt:
+            run(*client, "ip", "link", "set", "wg-test", "down")
+            run(*client, "ip", "link", "set", "wg-test", "up")
+        assert not run(*client, "ip", "route", "show", "exact", host)
+        route, = json.loads(run(*client, "ip", "-j", "route", "show", "exact", str(net)))
+        assert route["dev"] == "wg-test" and route["protocol"] == "kernel"
+        assert reply_device() == "wg-test"
+        assert run(*client, "ip", "route", "show", "default") == default
+        assert run(*client, "wg", "show", "wg-test", "allowed-ips").split() == peer
+        lan_probe(hub, clients, peers)
+        print(f"Linux {vpn}/{net.prefixlen}, no static route: 192.168.1.1:2222 HTTP 200, WAN unchanged")
+    run(*client, "ip", "address", "del", f"{vpn}/{net.prefixlen}", "dev", "wg-test")
+    run(*client, "ip", "address", "add", vpn + "/32", "dev", "wg-test")
+    run(*client, "ip", "route", "add", host, "dev", "wg-test")
+    run(*client, "ip", "route", "del", "default", "via", "172.16.0.1")
 
 
 def isolated_lan(hub, clients, net, key, public, peers):
@@ -250,6 +290,7 @@ def exercise(hub, cfg, clients):
         assert all(all(stat) for stat in refresh().values())
         assert not run("ip", "route", "show", "default")
         lan_probe(hub, clients, request["peers"])
+        connected_return_path(hub, clients, net, request["peers"])
         # Even if both test clients expand their own routes, forwarding must fail.
         for enter in clients:
             run(*enter, "wg", "set", "wg-test", "peer", public, "allowed-ips", str(net))
