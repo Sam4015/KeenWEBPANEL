@@ -178,7 +178,16 @@ with socket.create_server(("192.168.1.1", 2222)) as server:
                 sock.settimeout(4)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, devices[i].encode() + b"\0")
                 sock.bind((str(net[1]), 0))
-                sock.connect((lan, 2222))
+                try:
+                    sock.connect((lan, 2222))
+                except OSError:
+                    print("Failed on", devices[i], sock.getsockname())
+                    print(run("ip", "route", "get", lan, "from", str(net[1]), "oif", devices[i]))
+                    for prefix in ([], ns):
+                        print(run(*prefix, "ss", "-nt"))
+                        print(run(*prefix, "ip", "-s", "link", "show", devices[i] if not prefix else "wg-test"))
+                        print(run(*prefix, "nstat", "-az").split("TcpExtTCPTimeouts")[-1][:600])
+                    raise
                 connections.append(sock)
             assert all(all(row) for row in refresh().values())
             for i in [1, 0]:

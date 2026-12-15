@@ -86,8 +86,8 @@ def up(net, port, key, slots=0, lan=""):
             created.append(dev)
             run("wg", "set", dev, "listen-port", str(port + index), "private-key", "/dev/stdin",
                 data=private)
-            if not index:
-                run("ip", "address", "add", f"{net[1]}/{net.prefixlen}", "dev", dev)
+            prefix = 32 if index else net.prefixlen
+            run("ip", "address", "add", f"{net[1]}/{prefix}", "dev", dev)
             if slots:
                 # The return source has no global route on the VPS. Set loose
                 # reverse path filtering only on these new WG interfaces.

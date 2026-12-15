@@ -30,7 +30,7 @@ BOOT = ("keen-wg.service", "keen-wg-sync.socket", *TIMER_UNITS)
 # Only install the reviewed helper and units. Do not execute code from the
 # application's working directory with administrator privileges.
 FILES = {
-    "hub.py": "a41c8b9c826ec44358a4a2168d0bffc2d236df7531e50e468da0487379e65a82",
+    "hub.py": "9df9606a28a86f8a3f3086038c7e329285fbfd0658d140024705c9570cd6a0aa",
     "keen-wg-check.service": "fd1c8b90338d50e2bbbc8c26cb792734b74e4ad21d745fec4c5df611b507f45a",
     "keen-wg-check.timer": "f8c1584aef10d7ccadcc00fabbb538cf9e72a2432e093f2ae465467365209b6c",
     "keen-wg-refresh.service": "bd7cdcb9ce50219393797335b547c99412941c32b1c23666952b9a0ddc8c152b",
