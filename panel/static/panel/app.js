@@ -2,6 +2,23 @@ document.querySelector("#theme-toggle")?.addEventListener("click",()=>{const roo
 document.querySelectorAll("input[pattern]").forEach(input=>{input.addEventListener("invalid",()=>{if(input.validity.patternMismatch)input.setCustomValidity("Введите домен без протокола, пути и порта.")});input.addEventListener("input",()=>input.setCustomValidity(""))});
 document.querySelectorAll('input[type="password"]').forEach(input=>{const wrapper=document.createElement("span");wrapper.className="password-field";input.parentNode.insertBefore(wrapper,input);wrapper.append(input);const toggle=document.createElement("button");toggle.type="button";toggle.className="password-toggle";toggle.textContent="Показать";toggle.setAttribute("aria-label","Показать пароль");toggle.setAttribute("aria-pressed","false");toggle.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();const visible=input.type==="password";input.type=visible?"text":"password";toggle.textContent=visible?"Скрыть":"Показать";toggle.setAttribute("aria-label",visible?"Скрыть пароль":"Показать пароль");toggle.setAttribute("aria-pressed",String(visible));input.focus()});wrapper.append(toggle)});
 
+document.querySelectorAll("select[data-wg-rci]").forEach(scheme=>{
+  const {hostname, port, internal} = scheme.form.elements;
+  function showFields() {
+    const tls = scheme.value === "https";
+    for (const [field, active] of [[hostname, tls], [internal, !tls]]) {
+      field.closest("p").hidden = !active;
+      field.disabled = !active;
+      field.required = active;
+    }
+  }
+  scheme.addEventListener("change", ()=>{
+    if (["80", "443", ""].includes(port.value)) port.value = scheme.value === "https" ? "443" : "80";
+    showFields();
+  });
+  showFields();
+});
+
 const clientDialog=document.querySelector("#client-create-dialog");
 const openClientDialog=()=>{if(!clientDialog)return;if(typeof clientDialog.showModal==="function")clientDialog.showModal();else clientDialog.setAttribute("open","")};
 document.querySelectorAll("[data-open-client-dialog]").forEach(button=>button.addEventListener("click",openClientDialog));

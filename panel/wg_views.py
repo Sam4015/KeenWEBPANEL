@@ -16,7 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
-from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer
+from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
 from .wireguard import HubError, client_config, synchronize
 
@@ -54,15 +54,30 @@ def action(request, pk, operation):
 
 
 class RCIForm(forms.Form):
-    port = forms.IntegerField(label="Порт HTTP на VPN IP", min_value=1, max_value=65535, initial=80)
+    scheme = forms.ChoiceField(
+        label="Протокол управления", choices=[("https", "HTTPS"), ("http", "HTTP")],
+        initial="https", widget=forms.Select(attrs={"data-wg-rci": ""}),
+    )
+    hostname = forms.CharField(
+        label="Домен сертификата роутера", required=False, max_length=253, validators=[validate_domain],
+        help_text="Например, router.netcraze.link без https:// и порта. "
+                  "Панель проверит сертификат по этому имени и подключится по VPN-адресу роутера.",
+    )
+    port = forms.IntegerField(label="Порт управления", min_value=1, max_value=65535, initial=443)
     auth_method = forms.ChoiceField(label="Авторизация RCI", choices=Connection.AuthMethod.choices)
     username = forms.CharField(label="Логин для пароля", required=False, max_length=150)
     password = forms.CharField(label="Пароль или токен", widget=forms.PasswordInput,
                                strip=False, max_length=255)
-    internal = forms.BooleanField(label="Разрешить HTTP только внутри WireGuard для этого роутера")
+    internal = forms.BooleanField(
+        label="Разрешить HTTP только внутри WireGuard для этого роутера", required=False,
+    )
 
     def clean(self):
         data = super().clean()
+        if data.get("scheme") == "https" and "hostname" in data and not data["hostname"]:
+            self.add_error("hostname", "Укажите домен из сертификата роутера.")
+        if data.get("scheme") == "http" and not data.get("internal"):
+            self.add_error("internal", "Подтвердите использование HTTP внутри WireGuard.")
         if data.get("auth_method") == "digest" and not data.get("username"):
             self.add_error("username", "Укажите логин.")
         return data
@@ -73,18 +88,28 @@ def rci(request, pk):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     initial = {}
     if hasattr(peer, "rci"):
-        initial = {"port": urlsplit(peer.rci.endpoint).port, "auth_method": peer.rci.auth_method,
-                   "username": peer.rci.username}
-    form = RCIForm(request.POST or None, initial=initial)
+        url = urlsplit(peer.rci.endpoint)
+        initial = {
+            "scheme": url.scheme, "port": url.port, "hostname": url.hostname if url.scheme == "https" else "",
+            "auth_method": peer.rci.auth_method, "username": peer.rci.username,
+        }
+    post = request.POST if request.method == "POST" else None
+    if post is not None and "scheme" not in post and post.get("internal"):
+        # A form opened before the upgrade had only the explicit HTTP opt-in.
+        post = post.copy()
+        post["scheme"] = "http"
+    form = RCIForm(post, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
+        host = data["hostname"].lower() if data["scheme"] == "https" else peer.ip
         Connection.objects.update_or_create(wg_peer=peer, defaults={
             "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
             "auth_method": data["auth_method"], "username": data["username"],
             "password": "fernet$" + encrypt_secret(data["password"]),
-            "endpoint": f'http://{peer.ip}:{data["port"]}', "status": "unknown",
+            "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",
             "checked_at": None, "diagnostic_message": "", "firmware_update_available": None,
         })
+        messages.success(request, "Настройки RCI сохранены. Для проверки связи нажмите «Проверить сейчас».")
         return redirect("router", pk=pk)
     return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
 

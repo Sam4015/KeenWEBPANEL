@@ -201,7 +201,7 @@ class PeerTests(TestCase):
         c.refresh_from_db()
         with patch("panel.management.commands.check_status.password_opener") as password:
             connection_opener(c)
-            password.assert_called_once_with(c.endpoint, "admin", "test-token")
+            password.assert_called_once_with(c.endpoint, "admin", "test-token", peer_ip="10.77.0.2")
         c.endpoint = "http://10.77.0.3:80"
         self.assertEqual(probe_connection(c), (False, ""))
         self.assertFalse(request_router_reboot(c))

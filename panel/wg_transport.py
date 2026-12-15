@@ -1,12 +1,14 @@
-"""Restrict cleartext HTTP to a peer's numeric address on the dedicated device."""
+"""Pin WireGuard RCI sockets to the router, independently of the TLS name."""
 import http.client
 import socket
 import ssl
 from ipaddress import ip_address
+from urllib.parse import urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
 from django.conf import settings
 
+from .models import DOMAIN_RE
 from .wireguard import network
 
 
@@ -24,8 +26,14 @@ def valid_endpoint(connection, url):
         return bool(url.scheme == "https" and url.hostname and url.username is None and url.password is None)
     try:
         peer = connection.wg_peer
-        return (connection.router_id == peer.router_id and connection.password
-                and connection.endpoint == target(peer, "http", url.port or 80))
+        if connection.router_id != peer.router_id or not connection.password or not url.port:
+            return False
+        expected = target(peer, url.scheme, url.port)
+        if url.scheme == "https":
+            if not DOMAIN_RE.fullmatch(url.hostname or ""):
+                return False
+            expected = f"https://{url.hostname}:{url.port}"
+        return connection.endpoint == expected
     except (OSError, ValueError):
         return False
 
@@ -40,29 +48,42 @@ def device_socket():
         raise
 
 
-def bound_connect(address, timeout, source_address):
-    host, port = address
-    if ip_address(host) not in network():
-        raise OSError("Outside WireGuard")
-    sock = device_socket()
-    try:
-        sock.settimeout(min(timeout, 8))
-        sock.connect((host, port))
-        return sock
-    except Exception:
-        sock.close()
-        raise
+class PeerHandler(HTTPSHandler, HTTPHandler):
+    """Replace both default handlers so an opener cannot leave this origin."""
 
+    def __init__(self, endpoint, peer_ip):
+        self.origin = urlsplit(endpoint)
+        self.peer_ip = peer_ip
+        super().__init__(context=ssl.create_default_context() if self.origin.scheme == "https" else None)
 
-class BoundHTTP(http.client.HTTPConnection):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._create_connection = bound_connect
-
-
-class PeerHandler(HTTPHandler):
     def http_open(self, request):
-        return self.do_open(BoundHTTP, request)
+        if request.type != self.origin.scheme or request.host != self.origin.netloc:
+            raise OSError("Unexpected WireGuard origin")
+        return self.do_open(self.connection, request)
+
+    https_open = http_open
+
+    def connection(self, host, **kwargs):
+        # Keep the original name for Host, SNI, cookies and certificate checks.
+        # Only the TCP dial changes. Never look up the name or use a proxy.
+        if self.origin.scheme == "https":
+            conn = http.client.HTTPSConnection(host, context=self._context, **kwargs)
+        else:
+            conn = http.client.HTTPConnection(host, **kwargs)
+        conn._create_connection = self.connect_peer
+        return conn
+
+    def connect_peer(self, address, timeout, source_address):
+        if address != (self.origin.hostname, self.origin.port) or ip_address(self.peer_ip) not in network():
+            raise OSError("Unexpected WireGuard destination")
+        sock = device_socket()
+        try:
+            sock.settimeout(min(timeout, 8))
+            sock.connect((self.peer_ip, self.origin.port))
+            return sock
+        except Exception:
+            sock.close()
+            raise
 
 
 def outside_hub(address, timeout, source_address):
@@ -95,9 +116,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def handlers(endpoint):
+def handlers(endpoint, peer_ip=None):
+    if peer_ip is not None:
+        return [ProxyHandler({}), PeerHandler(endpoint, peer_ip), NoRedirect()]
     if endpoint.startswith("http://"):
-        return [ProxyHandler({}), PeerHandler(), NoRedirect()]
+        raise OSError("HTTP requires a WireGuard peer")
     if settings.WG_ENDPOINT:
         return [ProxyHandler({}), ExternalHandler(context=ssl.create_default_context()), NoRedirect()]
     return [HTTPSHandler(context=ssl.create_default_context())]

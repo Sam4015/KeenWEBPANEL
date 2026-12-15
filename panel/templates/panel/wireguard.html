@@ -9,7 +9,7 @@
       <div><small>Последний handshake</small><strong>{{ peer.handshake|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
       <div><small>RX / TX на сервере</small><strong>{{ peer.rx|filesizeformat }} / {{ peer.tx|filesizeformat }}</strong></div>
       <div><small>Проверка туннеля</small><strong>{{ peer.checked_at|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
-      <div><small>RCI · {{ peer.rci.checked_at|date:"d.m.Y H:i"|default:"—" }}</small>
+      <div><small>RCI{% if peer.rci %} · {% if peer.rci.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %}{% endif %} · {{ peer.rci.checked_at|date:"d.m.Y H:i"|default:"—" }}</small>
         <strong>{% if not peer.rci %}Не настроен{% elif peer.rci.status == "offline" %}RCI недоступен{% else %}{{ peer.rci.get_status_display }}{% endif %}</strong></div>
     </div>
     <p class="muted">Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>

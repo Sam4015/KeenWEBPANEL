@@ -463,3 +463,5 @@ body{background:var(--bg);color:var(--text);font-family:inherit}
 @media (min-width: 1000px) {
   .wg-values { grid-template-columns: repeat(3, minmax(0,1fr)); }
 }
+
+.form-card p[hidden]{display:none}

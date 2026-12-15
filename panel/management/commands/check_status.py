@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import ssl
 import time
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
@@ -21,8 +22,8 @@ from panel.wg_transport import handlers as transport_handlers, valid_endpoint
 from panel.secrets import decrypt_secret
 
 
-def https_opener(endpoint="", username="", password="", auth_method="digest"):
-    handlers = transport_handlers(endpoint)
+def https_opener(endpoint="", username="", password="", auth_method="digest", *, peer_ip=None):
+    handlers = transport_handlers(endpoint, peer_ip)
     if auth_method == "token" and password:
         opener = build_opener(*handlers)
         opener.addheaders.append(("X-NDMA-TKN", password))
@@ -43,22 +44,25 @@ def _rci_url(connection, path):
     return _endpoint_url(connection.endpoint, path)
 
 
-def password_opener(endpoint, username, password):
+def password_opener(endpoint, username, password, *, peer_ip=None):
     """Use Keenetic's interactive RCI password challenge, with legacy Digest fallback."""
     cookies = CookieJar()
-    opener = build_opener(*transport_handlers(endpoint), HTTPCookieProcessor(cookies))
+    opener = build_opener(*transport_handlers(endpoint, peer_ip), HTTPCookieProcessor(cookies))
     auth_url = _endpoint_url(endpoint, "/auth")
-    challenge_response = None
     try:
         challenge_response = opener.open(auth_url, timeout=15)
     except HTTPError as error:
+        detail = error.headers.get("X-Detail", "") if error.headers else ""
+        if peer_ip and (300 <= error.code < 400 or (error.code == 403 and "0x1210" in detail)):
+            raise
         challenge_response = error
 
-    headers = getattr(challenge_response, "headers", {})
-    realm = headers.get("X-NDM-Realm", "")
-    challenge = headers.get("X-NDM-Challenge", "")
+    with challenge_response:
+        headers = challenge_response.headers or {}
+        realm = headers.get("X-NDM-Realm", "")
+        challenge = headers.get("X-NDM-Challenge", "")
     if not realm or not challenge:
-        return https_opener(endpoint, username, password, "digest")
+        return https_opener(endpoint, username, password, "digest", peer_ip=peer_ip)
 
     password_md5 = hashlib.md5(f"{username}:{realm}:{password}".encode(), usedforsecurity=False).hexdigest()
     response_hash = hashlib.sha256(f"{challenge}{password_md5}".encode()).hexdigest()
@@ -76,11 +80,12 @@ def connection_opener(connection):
     if not valid_endpoint(connection, urlsplit(connection.endpoint)):
         raise OSError("Invalid RCI endpoint")
     password = decrypt_secret(connection.password.removeprefix("fernet$")) if connection.password else ""
+    peer_ip = connection.wg_peer.ip if connection.wg_peer_id else None
     if connection.auth_method == "token":
-        return https_opener(connection.endpoint, connection.username, password, "token")
+        return https_opener(connection.endpoint, connection.username, password, "token", peer_ip=peer_ip)
     if connection.username and password:
-        return password_opener(connection.endpoint, connection.username, password)
-    return https_opener(connection.endpoint)
+        return password_opener(connection.endpoint, connection.username, password, peer_ip=peer_ip)
+    return https_opener(connection.endpoint, peer_ip=peer_ip)
 
 
 def probe_connection(connection):
@@ -97,8 +102,25 @@ def probe_connection(connection):
         version = data.get("title") or data.get("release") or ""
         return bool(version) or not connection.wg_peer_id, str(version)[:120]
     except HTTPError as error:
+        if connection.wg_peer_id:
+            detail = error.headers.get("X-Detail", "") if error.headers else ""
+            if error.code == 403 and "0x1210" in detail:
+                connection.diagnostic_message = (
+                    "Keenetic отклонил HTTP (403/0x1210). Настройте HTTPS для RCI через WireGuard."
+                    if endpoint.scheme == "http" else
+                    "Keenetic отклонил HTTPS (403/0x1210). Проверьте доступ к управлению через WireGuard."
+                )
+            elif error.code in {401, 403}:
+                connection.diagnostic_message = f"RCI недоступен (HTTP {error.code}). Проверьте авторизацию и права."
+            elif 300 <= error.code < 400:
+                connection.diagnostic_message = "Перенаправление RCI запрещено. Укажите конечный протокол и порт."
         return not connection.wg_peer_id and error.code in {401, 403, 429}, ""
-    except (OSError, URLError, ValueError, TimeoutError):
+    except (OSError, ValueError) as error:
+        reason = getattr(error, "reason", error)
+        if connection.wg_peer_id and isinstance(reason, ssl.SSLCertVerificationError):
+            connection.diagnostic_message = "Сертификат HTTPS не прошёл проверку. Проверьте домен роутера, срок и цепочку доверия."
+        elif connection.wg_peer_id and isinstance(reason, ssl.SSLError):
+            connection.diagnostic_message = "Ошибка TLS. Проверьте, что на выбранном порту роутера включён HTTPS."
         return False, ""
 
 
@@ -410,6 +432,7 @@ def update_system_diagnostics(connection, data, checked_at):
 def refresh_connection(connection):
     """Force-refresh current Keenetic data for one saved connection."""
     now = timezone.now()
+    connection.diagnostic_message = ""
     online, version = probe_connection(connection)
     connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
     connection.checked_at = now
@@ -459,7 +482,7 @@ def refresh_connection(connection):
                 "invalid_response": "Роутер вернул интерфейсы в неизвестном формате",
             }.get(interfaces["_error"], "Интерфейсы роутера не получены")
     else:
-        connection.diagnostic_message = (
+        connection.diagnostic_message = connection.diagnostic_message or (
             "RCI недоступен. Проверьте туннель, порт и права доступа."
             if connection.wg_peer_id else "Роутер не ответил на проверку"
         )
