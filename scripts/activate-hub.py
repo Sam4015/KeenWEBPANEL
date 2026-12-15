@@ -261,7 +261,9 @@ def panel_ok(host):
 
 def activate(args):
     require(os.geteuid() == 0, "Запустите установку от root.")
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,251}[A-Za-z0-9]", args.host), "Неверный домен.")
+    require(len(args.host) <= 253 and re.fullmatch(
+        r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]", args.host
+    ), "Укажите полное доменное имя панели.")
     require(shutil.which("systemd-creds"), "Нужен systemd-creds.")
     app, user, group, env, venv = layout(args.migrate_root)
     source = old_database(app, Path(env)) if args.migrate_root else None

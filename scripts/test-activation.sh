@@ -16,10 +16,10 @@ python3 -m venv "$app/.venv"
 "$app/.venv/bin/pip" install -q -r requirements.txt
 umask 077
 export KEENETIC_SECRET_KEY=disposable-ci-test
-printf 'KEENETIC_SECRET_KEY=%s\n' "$KEENETIC_SECRET_KEY" > "$envfile"
+printf 'KEENETIC_SECRET_KEY=%s\nKEENETIC_HOSTS=lab.example.net\n' "$KEENETIC_SECRET_KEY" > "$envfile"
 "$app/.venv/bin/python" "$app/manage.py" migrate --noinput >/dev/null
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-    -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -subj /CN=lab.example.net -addext subjectAltName=DNS:lab.example.net \
     -keyout "$app/panel/lab.key" -out "$app/panel/lab.crt"
 export CURL_CA_BUNDLE="$app/panel/lab.crt"
 cat >/etc/systemd/system/keenetic-panel.service <<UNIT
@@ -43,7 +43,7 @@ printf '[Service]\nExecStartPre=/usr/bin/test ! -e /run/keen-fail\n' >/run/syste
 systemctl daemon-reload
 systemctl start keenetic-panel.service
 trap 'journalctl -u keenetic-panel.service -u keen-wg.service -u keen-wg-sync.socket -u keen-wg-refresh.service -u keen-wg-check.service -u "keen-wg-sync@*" -n 55 --no-pager' ERR
-activate=("${net[@]}" /usr/bin/python3 -I scripts/activate-hub.py localhost --migrate-root)
+activate=("${net[@]}" /usr/bin/python3 -I scripts/activate-hub.py lab.example.net --migrate-root)
 "${activate[@]}" --check
 touch /run/keen-fail
 if "${activate[@]}"; then exit 1; fi
