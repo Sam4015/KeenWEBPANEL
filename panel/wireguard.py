@@ -125,6 +125,8 @@ def change(router, operation):
         return
     if not peer or operation not in {"enable", "disable", "rotate", "delete"}:
         raise HubError("Состояние клиента изменилось. Обновите страницу.")
+    if operation in {"delete", "rotate"} and (peer.firewall_enabled or peer.permits.exists()):
+        raise HubError("Сначала отключите управление правилами и дождитесь подтверждения отзыва.")
     if operation == "delete":
         peer.delete()
         return

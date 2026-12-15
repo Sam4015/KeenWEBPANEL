@@ -1,0 +1,243 @@
+"""A stateful router double behind the real TLS, authentication and RCI layers."""
+import json
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+
+from .models import Connection, LocalApp, Router, User, WireGuardLease, WireGuardPeer
+from .secrets import encrypt_secret
+from .test_acl_survey import GROUP, LAN, RULE, VPN, WG
+from .test_wg_https import HOST, Keenetic, tls_router
+from .test_wireguard import CONFIG, KEY
+from .wg_firewall import peer_lock, sync_firewalls
+from .wireguard import change, HubError
+
+
+@override_settings(**CONFIG, WG_LAN_SLOTS=2)
+class FirewallTests(TestCase):
+    def setUp(self):
+        owner = User.objects.create_user(username="owner")
+        self.client.force_login(owner)
+        router = Router.objects.create(owner=owner, name="Lab")
+        WireGuardLease.objects.create(router=router, ip=VPN)
+        self.peer = WireGuardPeer.objects.create(router=router, public=KEY, registered=True)
+        self.rci = Connection.objects.create(
+            router=router, wg_peer=self.peer, endpoint=f"https://{HOST}:443", method="vpn",
+            auth_method="token", password="fernet$" + encrypt_secret("private-token"))
+        self.path = f"/routers/{router.pk}/wg/"
+        self.rows, self.groups = [RULE.copy()], [GROUP.copy()]
+        self.config = {"Wireguard1": {"ip": {"access-group": self.groups}}, "Bridge0": {}}
+        self.devices = [WG, {"id": "Bridge0", "address": LAN}]
+        self.commands = []
+        self.failure = ""
+        self.server = self.enterContext(tls_router())
+        from .wg_transport import device_socket
+        self.enterContext(patch("panel.wg_transport.device_socket", lambda peer_ip: device_socket()))
+
+        def reply(handler, result):
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(json.dumps(result).encode())
+
+        def get(handler):
+            if handler.headers.get("X-NDMA-TKN") != "private-token" or self.failure == "offline":
+                return handler.send_error(403)
+            reply(handler, {"/rci/show/interface": self.devices, "/rci/show/rc/interface": self.config,
+                            "/rci/show/rc/access-list": self.rows}[handler.path])
+
+        def post(handler):
+            if handler.path != "/rci/" or handler.headers.get("X-NDMA-TKN") != "private-token":
+                return handler.send_error(403)
+            command = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))["parse"]
+            self.commands.append(command)
+            if self.failure == "denied":
+                return reply(handler, [{"status": [{"status": "error", "message": "private-token"}]}])
+            match command.split():
+                case ["access-list", acl, "permit", "tcp", src, sm, dst, dm, "port", "eq", port]:
+                    self.rows.append(dict(RULE, acl=acl, description="", source=src, destination=dst,
+                                          **{"source-mask": sm, "destination-mask": dm, "destination-port": port}))
+                case ["interface", "Wireguard1", "ip", "access-group", acl, "in"]:
+                    self.groups.append(dict(GROUP, acl=acl))
+                case ["no", "interface", "Wireguard1", "ip", "access-group", acl, "in"]:
+                    self.groups.remove(dict(GROUP, acl=acl))
+                case ["no", "access-list", acl]:
+                    self.rows[:] = [row for row in self.rows if row["acl"] != acl]
+                case _:
+                    return handler.send_error(400)
+            if self.failure == "lost":
+                handler.close_connection = True
+                return
+            if self.failure == "disconnect":
+                self.failure = "offline"
+            reply(handler, [{"status": "ok"}])
+
+        self.enterContext(patch.object(Keenetic, "do_GET", get))
+        self.enterContext(patch.object(Keenetic, "do_POST", post))
+
+    def toggle(self, on=True):
+        action = "firewall-on" if on else "firewall-off"
+        response = self.client.post(self.path + action + "/", {"confirm": action}, secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.peer.refresh_from_db()
+
+    def app(self, port=2000, scheme="http", address=LAN):
+        return LocalApp.objects.create(peer=self.peer, name="Example", scheme=scheme, port=port, lan_ip=address)
+
+    def sync(self):
+        sync_firewalls()
+        self.peer.refresh_from_db()
+        self.assertNotIn("private-token", self.peer.firewall_message)
+        return self.peer.firewall_message
+
+    def test_existing_future_ports_shared_permissions_and_revoke(self):
+        manual = self.app(2222)
+        first = self.app()
+        self.sync()
+        self.assertFalse(self.server.destinations)
+        self.toggle()
+        with patch("panel.management.commands.wg_check.refresh_connection"), patch(
+                "panel.management.commands.wg_check.check_apps", return_value=[True, True]):
+            call_command("wg_check")
+        permit = self.peer.permits.get()
+        self.assertTrue(permit.fingerprint)
+        name = permit.label
+        self.assertEqual(self.commands, [
+            f"access-list {name} permit tcp 10.77.0.1 255.255.255.255 {LAN} 255.255.255.255 port eq 2000",
+            f"interface Wireguard1 ip access-group {name} in"])
+        self.assertIn("ручное правило", self.sync())
+        self.assertTrue(self.server.destinations)
+        self.assertEqual(set(self.server.destinations), {(VPN, 443)})
+        other = self.app(2000, "https")
+        manual.delete()
+        first.delete()
+        self.sync()
+        self.assertEqual(len(self.commands), 2)
+        self.app(65535, address="")
+        self.sync()
+        self.assertIn(f"{VPN} 255.255.255.255 port eq 65535", self.commands[2])
+        self.client.post(f"{self.path}apps/{other.pk}/delete/", {"confirm": "delete"}, secure=True)
+        self.sync()
+        self.assertEqual(self.commands[4:], [f"no interface Wireguard1 ip access-group {name} in",
+                                             f"no access-list {name}"])
+        self.toggle(False)
+        self.assertIn("Отзыв подтверждён", self.sync())
+        self.assertFalse(self.peer.permits.exists())
+        self.assertEqual((self.rows, self.groups), ([RULE], [GROUP]))
+
+    def test_empty_configuration_reboot_and_port_change(self):
+        self.rows.clear()
+        self.groups.clear()
+        self.toggle()
+        app = self.app(4444)
+        self.sync()
+        self.rows.clear()
+        self.groups.clear()
+        self.sync()
+        self.assertEqual(len(self.commands), 4)
+        self.assertEqual(self.commands[0:2], self.commands[2:4])
+        self.client.post(f"{self.path}apps/{app.pk}/", dict(
+            name="Other", port=8080, scheme="http", lan_ip=LAN), secure=True)
+        self.sync()
+        self.assertTrue(self.commands[4].startswith("no interface "))
+        self.assertEqual(self.peer.permits.get().port, 8080)
+        self.assertEqual(len(self.rows), 1)
+
+    def test_conflicts_and_unrelated_traffic(self):
+        self.toggle()
+        self.app()
+        self.app(2001)
+        self.rows.extend([dict(RULE, action="deny", **{"destination-port": "2000"}),
+                          dict(RULE, action="deny", protocol="udp")])
+        self.assertIn("конфликт", self.sync())
+        self.assertEqual(self.peer.permits.get().port, 2001)
+        self.rows.append(dict(RULE, action="deny", source="0.0.0.0",
+                              **{"source-mask": "0.0.0.0", "dst-port-operator": "range"}))
+        self.assertIn("конфликт", self.sync())
+        self.assertFalse(self.peer.permits.exists())
+
+    def test_unrelated_app_and_explicit_unbind(self):
+        self.toggle()
+        self.app(1050, address="192.168.10.1")
+        self.app(5555)
+        self.assertIn("не подтверждён", self.sync())
+        self.assertEqual(self.peer.permits.get().port, 5555)
+        self.groups.pop()
+        self.assertIn("Привязка снята", self.sync())
+        self.assertEqual(len(self.commands), 2)
+        self.toggle(False)
+        self.sync()
+        self.assertEqual(self.rows, [RULE])
+
+    def test_protect_modified_and_rebound_lists(self):
+        self.toggle()
+        self.app()
+        self.sync()
+        permit = self.peer.permits.get()
+        self.toggle(False)
+        self.config["Bridge0"]["ip"] = {"access-group": dict(GROUP, acl=permit.label)}
+        self.assertIn("изменены", self.sync())
+        self.config["Bridge0"].clear()
+        self.rows.append(self.rows[1].copy())
+        self.assertIn("изменены", self.sync())
+        self.rows.pop()
+        self.rows[1]["description"] = "manual"
+        self.assertIn("изменены", self.sync())
+        self.assertEqual(len(self.commands), 2)
+        self.assertTrue(self.peer.permits.exists())
+
+    def test_recover_after_dropped_response_and_outage(self):
+        self.toggle()
+        app = self.app()
+        self.failure = "disconnect"
+        self.sync()
+        self.assertEqual(len(self.commands), 1)
+        self.failure = "lost"
+        self.sync()
+        self.assertEqual(len(self.commands), 2)
+        self.failure = "offline"
+        app.delete()
+        self.toggle(False)
+        self.sync()
+        self.assertTrue(self.peer.permits.exists())
+        for operation in ("delete", "rotate"):
+            with self.assertRaises(HubError):
+                change(self.peer.router, operation)
+        self.failure = "lost"
+        self.sync()
+        self.assertEqual(len(self.commands), 4)
+        self.assertFalse(self.peer.permits.exists())
+
+    def test_malformed_data_access_denial_and_lock(self):
+        self.toggle()
+        self.app()
+        with peer_lock(VPN):
+            self.sync()
+        self.assertFalse(self.server.destinations)
+        self.devices[0] = dict(WG, id="Wireguard0 extra")
+        self.sync()
+        self.devices[0] = WG
+        self.devices.pop()
+        self.sync()
+        self.assertFalse(self.commands)
+        self.app(4321, address="127.0.0.1")
+        self.sync()
+        self.assertFalse(self.commands)
+        self.peer.apps.filter(port=4321).delete()
+        self.devices.append({"id": "Bridge0", "address": LAN})
+        self.failure = "denied"
+        self.assertIn("не подтверждено", self.sync())
+        self.assertEqual(len(self.commands), 1)
+        self.assertEqual(self.groups, [GROUP])
+
+    def test_opt_in_only_owner_https_and_confirmation(self):
+        path = self.path + "firewall-on/"
+        self.assertEqual(self.client.get(path, secure=True).status_code, 405)
+        self.assertEqual(self.client.post(path, secure=True).status_code, 400)
+        self.rci.endpoint = f"http://{VPN}:80"
+        self.rci.save()
+        self.toggle()
+        self.assertFalse(self.peer.firewall_enabled)
+        self.client.force_login(User.objects.create_user(username="other"))
+        self.assertEqual(self.client.post(path, {"confirm": "firewall-on"}, secure=True).status_code, 404)
+        self.assertFalse(self.server.destinations)

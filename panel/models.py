@@ -53,6 +53,9 @@ class WireGuardPeer(models.Model):
     encrypted_key = models.TextField()
     enabled = models.BooleanField(default=True)
     registered = models.BooleanField(default=False)
+    firewall_enabled = models.BooleanField(default=False)
+    firewall_message = models.CharField(max_length=500, blank=True)
+    firewall_checked_at = models.DateTimeField(null=True)
     handshake = models.DateTimeField(null=True)
     checked_at = models.DateTimeField(null=True)
     rx = models.PositiveBigIntegerField(default=0)
@@ -76,6 +79,23 @@ class WireGuardPeer(models.Model):
         if (now - self.handshake).total_seconds() > 180:
             return "Офлайн"
         return "Туннель доступен"
+
+
+class ManagedPermit(models.Model):
+    """Durable ownership, independent of the last application's lifetime."""
+    peer = models.ForeignKey(WireGuardPeer, on_delete=models.PROTECT, related_name="permits")
+    label = models.CharField(max_length=15, unique=True)
+    device = models.CharField(max_length=16)
+    source = models.GenericIPAddressField(protocol="IPv4")
+    destination = models.GenericIPAddressField(protocol="IPv4")
+    port = models.PositiveIntegerField()
+    attached = models.BooleanField(default=False)
+    fingerprint = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["peer", "destination", "port"], name="unique_managed_permit"),
+        ]
 
 
 class LocalApp(models.Model):

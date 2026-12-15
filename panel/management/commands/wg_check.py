@@ -5,6 +5,7 @@ from django.utils import timezone
 
 from panel.models import Connection, LocalApp
 from panel.wg_proxy import probe
+from panel.wg_firewall import sync_firewalls
 from .check_status import refresh_connection
 
 
@@ -22,6 +23,7 @@ class Command(BaseCommand):
     help = "Probe local services and RCI separately from peer handshakes."
 
     def handle(self, *args, **options):
+        sync_firewalls()
         apps = list(LocalApp.objects.select_related("peer__router__wireguardlease"))
         for app, online in zip(apps, asyncio.run(check_apps(apps))):
             LocalApp.objects.filter(pk=app.pk, port=app.port, scheme=app.scheme, lan_ip=app.lan_ip).update(
