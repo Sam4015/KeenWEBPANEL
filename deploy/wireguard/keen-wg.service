@@ -1,0 +1,22 @@
+[Unit]
+Description=Dedicated KeenWEBPANEL WireGuard interface
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/keen-wg/hub.env
+RuntimeDirectory=keen-wg
+RuntimeDirectoryMode=0700
+LoadCredentialEncrypted=hub.key:/etc/keen-wg/hub.cred
+ExecStart=/usr/bin/python3 -I /usr/local/lib/keen-wg/hub.py up
+ExecStop=/usr/bin/python3 -I /usr/local/lib/keen-wg/hub.py down
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

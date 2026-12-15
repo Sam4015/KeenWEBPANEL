@@ -1,0 +1,18 @@
+[Unit]
+Requires=keen-wg.service
+After=keen-wg.service
+
+[Service]
+EnvironmentFile=/etc/keen-wg/hub.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/keen-wg/hub.py sync
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=20
+MemoryMax=96M
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/keen-wg
+NoNewPrivileges=yes
+UMask=0077
