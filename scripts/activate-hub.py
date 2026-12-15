@@ -157,7 +157,11 @@ class Activation:
         paths = [app / name for name in ("manage.py", "settings.py", "wsgi.py", "panel")] + [venv]
         acl = self.backup / "permissions.acl"
         with acl.open("xb") as stream:
+            subprocess.run(["getfacl", "-p", app], check=True, stdout=stream)
             subprocess.run(["getfacl", "-R", "-P", "-p", *paths], check=True, stdout=stream)
+        # Python enumerates its import directory. Grant listing on the
+        # directory itself without recursively granting access to the old DB.
+        run("setfacl", "-m", f"u:{SERVICE_USER}:rx", app)
         run("setfacl", "-R", "-P", "-m", f"u:{SERVICE_USER}:rX", *paths)
         for name in LEGACY:
             if run("systemctl", "is-active", name + ".timer", check=False) == "active":
