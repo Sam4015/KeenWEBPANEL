@@ -36,8 +36,9 @@ def namespace():
 
 
 def link(left, right, name, addr, remote):
-    run(*left, "ip", "link", "add", name, "type", "veth", "peer", "name", "wan")
-    run(*left, "ip", "link", "set", "wan", "netns", right[2])
+    run(*left, "ip", "link", "add", name, "type", "veth", "peer", "name", "new-wan")
+    run(*left, "ip", "link", "set", "new-wan", "netns", right[2])
+    run(*right, "ip", "link", "set", "new-wan", "name", "wan")
     for ns, dev, ip in [(left, name, addr), (right, "wan", remote)]:
         run(*ns, "ip", "address", "add", ip + "/30", "dev", dev)
         run(*ns, "ip", "link", "set", dev, "up")
