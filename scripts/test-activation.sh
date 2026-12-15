@@ -117,4 +117,88 @@ systemctl is-active --quiet keen-wg-proxy
 systemctl restart keen-wg.service
 systemctl start keen-wg-refresh.service
 "${net[@]}" wg show kwg-lan-1 listen-port | grep -Fx 51872
+# Create a second router via the real Django views, then use its imported
+# configuration, a private lab service and the actual Nginx -> proxy chain.
+ip netns add keen-router
+router=(ip netns exec keen-router)
+"${net[@]}" ip link add testwan type veth peer name testpeer
+"${net[@]}" ip link set testpeer netns keen-router
+"${net[@]}" ip addr add 192.0.2.1/30 dev testwan
+"${net[@]}" ip link set testwan up
+"${net[@]}" ip route add default via 192.0.2.2
+"${router[@]}" ip link set lo up
+"${router[@]}" ip addr add 192.168.1.1/24 dev lo
+"${router[@]}" ip addr add 192.0.2.2/30 dev testpeer
+"${router[@]}" ip link set testpeer up
+(
+    cd "$app"
+    set -a
+    source "$envfile"
+    source /etc/keen-wg/panel.env
+    set +a
+    "${net[@]}" runuser -u keenetic-webpanel -- "$app/.venv/bin/python" - <<'PY'
+import os, re, django
+from pathlib import Path
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+django.setup()
+from django.test import Client
+from panel.models import User, Router
+client = Client(HTTP_HOST="lab.example.net")
+owner = User.objects.create_user(username="lab")
+client.force_login(owner)
+for name in ("first", "second"):
+    router = Router.objects.create(owner=owner, name=name)
+    path = f"/routers/{router.pk}/wg/"
+    assert client.post(path + "create/", secure=True).status_code == 302
+conf = client.post(path + "download/", secure=True).content.decode()
+assert "lab.example.net:51872" in conf and "10.77.0.3/32" in conf
+folder = Path(os.environ["KEENETIC_DATABASE"]).parent
+(folder / "lab.conf").write_text(conf.replace("lab.example.net", "192.0.2.1"))
+assert client.post(path + "apps/add/", dict(name="AWG Manager", scheme="http", port="2222",
+    lan_ip="192.168.1.1", login_mode="awg", login="lab", password="lab-only"), secure=True).status_code == 302
+response = client.post(path + f"apps/{router.wg.apps.get().pk}/open/", secure=True)
+assert response.status_code == 200
+html = response.content.decode()
+(folder / "host").write_text(re.search('action="https://([^/]+)', html)[1])
+(folder / "body").write_text('ticket=' + re.search('name="ticket" value="([^"]+)', html)[1])
+PY
+)
+data=/var/lib/keenetic-webpanel
+cfg=$(mktemp /etc/wireguard/labXXXXXX.conf)
+cp "$data/lab.conf" "$cfg"
+"${router[@]}" ip link add wg-client type wireguard
+wg-quick strip "$cfg" | "${router[@]}" wg setconf wg-client /dev/stdin
+unlink "$cfg"
+"${router[@]}" ip address add 10.77.0.3/32 dev wg-client
+"${router[@]}" ip link set wg-client up
+"${router[@]}" ip route add 10.77.0.1/32 dev wg-client
+"${router[@]}" python3 -I - <<'PY' &
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Panel(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/api/auth/login" and self.client_address[0] == "10.77.0.1"
+        assert json.loads(self.rfile.read(int(self.headers["Content-Length"]))) == {
+            "method": "router", "login": "lab", "password": "lab-only"}
+        self.send_response(200)
+        self.send_header("Set-Cookie", "awg_session=lab-cookie; HttpOnly; Path=/")
+        self.end_headers()
+        self.wfile.write(b'{"success":true}')
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        if self.headers.get("Cookie") == "awg_session=lab-cookie":
+            self.wfile.write(b"authenticated on isolated router")
+HTTPServer(("192.168.1.1", 2222), Panel).serve_forever()
+PY
+listener=$!
+for attempt in {1..25}; do
+    if "${net[@]}" ping -c1 -W1 10.77.0.3 >/dev/null; then break; fi
+done
+host=$(cat "$data/host")
+get=("${net[@]}" curl -q --noproxy '*' --resolve "$host:443:127.0.0.1" --max-time 10 -fsS)
+"${get[@]}" -c "$lab/cookies" -H 'Origin: https://lab.example.net' --data-binary "@$data/body" "https://$host/.keen-entry" >/dev/null
+"${get[@]}" -b "$lab/cookies" "https://$host/" | grep -Fx 'authenticated on isolated router'
+if grep -q 'lab-cookie' "$lab/cookies"; then exit 1; fi
+kill "$listener"
 "${net[@]}" "$lab/usr/sbin/nginx" -c "$lab/nginx.conf" -s quit

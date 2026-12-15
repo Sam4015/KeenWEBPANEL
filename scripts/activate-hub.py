@@ -278,7 +278,6 @@ def activate_apps(args, app, user, group, env, venv):
         and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", cert), "Проверьте домен прокси и имя сертификата.")
     require(not args.migrate_root and prop("User") == user, "Нужен активированный хаб без root-панели.")
     require((app / "panel/migrations/0014_local_app_lan.py").is_file(), "Сначала обновите панель и примените миграции.")
-    run("systemctl", "is-active", "--quiet", *BOOT)
     for service in BOOT:
         require(run("systemctl", "is-active", service) == "active", "Сначала запустите " + service)
     unit = UNIT_DIR / PROXY
@@ -299,7 +298,7 @@ def activate_apps(args, app, user, group, env, venv):
     slots = args.lan_slots
     require(1 <= slots <= min(128, net.num_addresses - 3) and args.port + slots - 1 <= 65535,
             "Проверьте размер пула и диапазон UDP.")
-    lan = ipaddress.IPv4Address(args.lan_ip)
+    lan = ipaddress.IPv4Address(args.lan_ip or "192.168.1.1")
     require(lan not in net and any(lan in ipaddress.IPv4Network(block) for block in
             ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "Неверный LAN IP.")
     for route in json.loads(run("ip", "-j", "-4", "route", "show", "table", "all")):
@@ -338,6 +337,8 @@ def activate_apps(args, app, user, group, env, venv):
         shutil.copy2(path, backup / path.name)
     options = f"WG_LAN_SLOTS={slots}\nWG_LAN_IP={lan}\n".encode()
     created = []
+    restarting = False
+
     def stop():
         run("systemctl", "stop", *TIMER_UNITS, PANEL)
         run("systemctl", "stop", "keen-wg-refresh.service", "keen-wg-check.service",
@@ -357,6 +358,7 @@ def activate_apps(args, app, user, group, env, venv):
                 stream.write(contents)
             path.chmod(0o644)
         run(*NGINX, "-t")
+        restarting = True
         stop()
         atomic_env(helper, files["hub.py"].encode())
         atomic_env(hub_env, hub_env.read_bytes() + options)
@@ -377,9 +379,12 @@ def activate_apps(args, app, user, group, env, venv):
         panel_ok(args.host)
         run("systemctl", "enable", PROXY)
     except BaseException:
-        run("systemctl", "disable", "--now", PROXY, check=False)
+        if restarting:
+            run("systemctl", "disable", "--now", PROXY, check=False)
         for path in created:
             path.unlink(missing_ok=True)
+        if not restarting:
+            raise
         run(*NGINX, "-s", "reload", check=False)
         stop()
         for path in (hub_env, panel_env, helper):
@@ -398,7 +403,7 @@ def activate(args):
     app, user, group, env, venv = layout(args.migrate_root)
     if args.apps_domain is not None:
         return activate_apps(args, app, user, group, env, venv)
-    require(not any((args.lan_slots, args.cert_name, args.move_peers)), "Укажите --apps-domain.")
+    require(not any((args.lan_slots, args.cert_name, args.move_peers, args.lan_ip)), "Укажите --apps-domain.")
     source = old_database(app, Path(env)) if args.migrate_root else None
     files = installed_files(app)
     services = list(units(files, user, group, env, app, venv))
@@ -485,7 +490,7 @@ if __name__ == "__main__":
     parser.add_argument("--apps-domain", help="Enable HTTPS applications on an already activated hub")
     parser.add_argument("--cert-name", help="Wildcard certificate directory name under /etc/letsencrypt/live")
     parser.add_argument("--lan-slots", type=int, default=0, help="Number of reserved UDP ports including the base port")
-    parser.add_argument("--lan-ip", default="192.168.1.1")
+    parser.add_argument("--lan-ip")
     parser.add_argument("--move-peers", action="store_true", help="Acknowledge changes to existing peer endpoint ports")
     args = parser.parse_args()
     try:
