@@ -25,7 +25,7 @@ add rule inet {TABLE} input iifname "{DEVICE}" drop
 
 def run(*args, data=None):
     return subprocess.run(args, input=data, text=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, check=True, timeout=5,
+                          stderr=subprocess.PIPE, check=True, timeout=5,
                           env={"PATH": "/usr/sbin:/usr/bin"}).stdout.strip()
 
 

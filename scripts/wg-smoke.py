@@ -20,12 +20,21 @@ def smoke():
     hub = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hub)
     run("ip", "link", "set", "lo", "up")
+    # Provide an ordinary non-loopback local address for address-family
+    # discovery by wireguard-tools. Do not connect this namespace externally.
+    run("ip", "link", "add", "uplink", "type", "dummy")
+    run("ip", "addr", "add", "192.0.2.1/24", "dev", "uplink")
+    run("ip", "link", "set", "uplink", "up")
     net = hub.network("10.77.0.0/24")
     with tempfile.TemporaryDirectory() as tmp:
         hub.STATE = Path(tmp) / "public"
         key = Path(tmp) / "hub.key"
         key.write_text(run("wg", "genkey") + "\n")
-        hub.up(net, 51871, key)
+        try:
+            hub.up(net, 51871, key)
+        except subprocess.CalledProcessError as exc:
+            print((exc.stderr or "").replace(key.read_text().strip(), "[redacted]")[:250])
+            raise
         public = hub.STATE.read_text()
         request = {"network": str(net), "port": 51871, "peers": {}}
 
@@ -52,7 +61,7 @@ def smoke():
                 cfg = Path(tmp) / "keen.conf"
                 cfg.write_text(f"[Interface]\nPrivateKey = {private}\nAddress = {net[2]}/32\n"
                                f"[Peer]\nPublicKey = {public}\nAllowedIPs = {net[1]}/32\n"
-                               "Endpoint = 127.0.0.1:51871\nPersistentKeepalive = 25\n")
+                               "Endpoint = 192.0.2.1:51871\nPersistentKeepalive = 25\n")
                 run(*enter, "wg", "setconf", "wg-test", "/dev/stdin",
                     data=run("wg-quick", "strip", str(cfg)) + "\n")
                 run(*enter, "ip", "address", "add", f"{net[2]}/32", "dev", "wg-test")
