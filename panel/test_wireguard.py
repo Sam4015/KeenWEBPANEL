@@ -266,6 +266,31 @@ class PeerTests(TestCase):
             self.assertNotIn("/forbidden", seen)
             self.assertIn("/rci/system/reboot", seen)
 
+    def test_app_ports_default_on_every_peer_and_allow_overrides(self):
+        self.post("create")
+        other = Router.objects.create(owner=self.owner, name="Second")
+        self.client.post(f"/routers/{other.pk}/wg/create/", secure=True)
+        for router, name in [(self.router, "HydraRoute"), (other, " hydraroute neo ")]:
+            self.assertFalse(router.wg.apps.exists())
+            path = f"/routers/{router.pk}/wg/apps/add/"
+            self.assertContains(self.client.get(path, secure=True), 'value="HydraRoute" data-port="2000"')
+            self.assertEqual(self.client.post(path, {"name": name, "scheme": "http"}, secure=True).status_code, 302)
+            self.assertEqual(router.wg.apps.get().port, 2000)
+            self.client.post(path, {"name": "AWG Manager", "scheme": "http", "port": ""}, secure=True)
+            self.assertEqual(router.wg.apps.get(name="AWG Manager").port, 2222)
+
+        data = {"name": "HydraRoute", "scheme": "https", "port": 8443}
+        self.client.post(path, data, secure=True)
+        app = other.wg.apps.get(scheme="https")
+        edit_url = f"/routers/{other.pk}/wg/apps/{app.pk}/"
+        self.assertNotContains(self.client.get(edit_url, secure=True), "wg-app-ports")
+        self.client.post(edit_url, {**data, "port": ""}, secure=True)
+        app.refresh_from_db()
+        self.assertEqual(app.port, 8443)
+        for invalid in ({"name": "Custom", "port": ""}, {"port": 0}, {"port": 65536}):
+            response = self.client.post(path, {**data, **invalid}, secure=True)
+            self.assertIn("port", response.context["form"].errors)
+
     def test_app_fixed_to_own_peer(self):
         self.post("create")
         path = self.path + "wg/apps/add/"

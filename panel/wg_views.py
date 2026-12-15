@@ -115,13 +115,33 @@ def rci(request, pk):
 
 
 class AppForm(forms.ModelForm):
-    port = forms.IntegerField(label="Порт", min_value=1, max_value=65535)
+    port = forms.IntegerField(
+        label="Порт", min_value=1, max_value=65535,
+        help_text="Сервис должен слушать на VPN IP. Для HTTPS нужен доверенный сертификат на этот IP.",
+    )
 
     class Meta:
         model = LocalApp
         fields = ["name", "scheme", "port"]
-        help_texts = {"port": "Например, Keenetic Web UI — 80, AWG Manager — 2222. "
-                              "Сервис должен слушать на VPN IP. HTTPS требует доверенный сертификат на IP."}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.port_defaults = {}
+        if self.instance._state.adding:
+            self.port_defaults = {"HydraRoute": 2000, "HydraRoute Neo": 2000, "AWG Manager": 2222}
+            self.fields["name"].widget.attrs["list"] = "wg-app-ports"
+            self.fields["name"].help_text = "Выберите приложение из списка или введите своё название."
+            self.fields["port"].required = False
+
+    def clean_port(self):
+        port = self.cleaned_data["port"]
+        if port is not None:
+            return port
+        name = self.cleaned_data.get("name", "").casefold()
+        for label, default in self.port_defaults.items():
+            if name == label.casefold():
+                return default
+        raise forms.ValidationError("Укажите порт приложения.")
 
 
 def app_edit(request, pk, app_pk=None):
