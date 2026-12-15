@@ -154,7 +154,8 @@ for name in ("first", "second"):
     path = f"/routers/{router.pk}/wg/"
     assert client.post(path + "create/", secure=True).status_code == 302
 conf = client.post(path + "download/", secure=True).content.decode()
-assert "lab.example.net:51872" in conf and "10.77.0.3/32" in conf
+assert "lab.example.net:51872" in conf and "Address = 10.77.0.3/24" in conf
+assert "AllowedIPs = 10.77.0.1/32" in conf
 folder = Path(os.environ["KEENETIC_DATABASE"]).parent
 (folder / "lab.conf").write_text(conf.replace("lab.example.net", "192.0.2.1"))
 assert client.post(path + "apps/add/", dict(name="AWG Manager", scheme="http", port="2222",
@@ -171,10 +172,12 @@ cfg=$(mktemp /etc/wireguard/labXXXXXX.conf)
 cp "$data/lab.conf" "$cfg"
 "${router[@]}" ip link add wg-client type wireguard
 wg-quick strip "$cfg" | "${router[@]}" wg setconf wg-client /dev/stdin
-unlink "$cfg"
-"${router[@]}" ip address add 10.77.0.3/32 dev wg-client
+address=$(sed -n 's/^Address = //p' "$cfg")
+"${router[@]}" ip address add "$address" dev wg-client
 "${router[@]}" ip link set wg-client up
-"${router[@]}" ip route add 10.77.0.1/32 dev wg-client
+unlink "$cfg"
+"${router[@]}" ip route show exact 10.77.0.0/24 | grep -F 'dev wg-client proto kernel'
+test -z "$("${router[@]}" ip route show exact 10.77.0.1/32)"
 "${router[@]}" python3 -I - <<'PY' &
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer

@@ -162,7 +162,7 @@ class PeerTests(TestCase):
         self.assertEqual(cfg["Peer"]["AllowedIPs"], "10.77.0.1/32")
         self.assertEqual(cfg["Peer"]["PersistentKeepalive"], "25")
         self.assertEqual(cfg["Peer"]["PublicKey"], SERVER)
-        self.assertEqual(cfg["Interface"]["Address"], "10.77.0.2/32")
+        self.assertEqual(cfg["Interface"]["Address"], "10.77.0.2/24")
         raw = cfg["Interface"]["PrivateKey"]
         self.assertNotIn(raw, peer.encrypted_key)
         key = X25519PrivateKey.from_private_bytes(base64.b64decode(raw))
@@ -182,6 +182,15 @@ class PeerTests(TestCase):
         self.post("create")
         self.assertEqual(WireGuardLease.objects.count(), 2)
 
+    @override_settings(WG_NETWORK="10.77.0.0/29")
+    def test_download_uses_configured_prefix_without_expanding_allowed_ips(self):
+        self.post("create")
+        cfg = configparser.ConfigParser()
+        cfg.read_string(self.post("download").content.decode())
+        self.assertEqual(cfg["Interface"]["Address"], "10.77.0.2/29")
+        self.assertEqual(cfg["Peer"]["AllowedIPs"], "10.77.0.1/32")
+        self.assertContains(self.client.get(self.path, secure=True), "10.77.0.2/29")
+
     @override_settings(WG_LAN_SLOTS=2)
     def test_per_lease_endpoint_and_capacity(self):
         self.post("create")
@@ -190,6 +199,7 @@ class PeerTests(TestCase):
         for index, router in enumerate((self.router, other)):
             cfg = self.client.post(f"/routers/{router.pk}/wg/download/", secure=True).content.decode()
             self.assertIn(f"Endpoint = hub.example.com:{51871 + index}", cfg)
+            self.assertIn(f"Address = 10.77.0.{2 + index}/24", cfg)
             self.assertIn("AllowedIPs = 10.77.0.1/32", cfg)
             self.assertNotIn("192.168.1.1", cfg)
         extra = Router.objects.create(owner=self.owner, name="Extra")

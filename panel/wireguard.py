@@ -187,4 +187,4 @@ def synchronize(router=None, operation=None):
 
 @sensitive_variables()
 def client_config(peer, public):
-    return render(decrypt_secret(peer.encrypted_key), peer.ip, public, endpoint(peer.ip), network()[1])
+    return render(decrypt_secret(peer.encrypted_key), peer.ip, public, endpoint(peer.ip), network())

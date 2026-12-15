@@ -1,5 +1,6 @@
 """Ephemeral Linux network namespace test. No production config, interfaces or credentials."""
 from contextlib import ExitStack, contextmanager
+import configparser
 import importlib.util
 import json
 import os
@@ -135,7 +136,7 @@ with socket.create_server(("192.168.1.1", 2222)) as server:
 
 
 def connected_return_path(hub, clients, net, peers):
-    """Test the /24 hypothesis on Linux only, leaving shipped configs intact."""
+    """Compare an old /32 with the imported prefix, including a link restart."""
     client = clients[0]
     host = f"{net[1]}/32"
     vpn = str(net[2])
@@ -149,7 +150,8 @@ def connected_return_path(hub, clients, net, peers):
         return route["dev"]
 
     assert reply_device() == "wg-test"
-    run(*client, "ip", "route", "del", host, "dev", "wg-test")
+    run(*client, "ip", "address", "del", f"{vpn}/{net.prefixlen}", "dev", "wg-test")
+    run(*client, "ip", "address", "add", vpn + "/32", "dev", "wg-test")
     assert reply_device() == "wan"
     print("Control: /32 without static route sends LAN replies towards WAN")
     run(*client, "ip", "address", "del", vpn + "/32", "dev", "wg-test")
@@ -166,9 +168,6 @@ def connected_return_path(hub, clients, net, peers):
         assert run(*client, "wg", "show", "wg-test", "allowed-ips").split() == peer
         lan_probe(hub, clients, peers)
         print(f"Linux {vpn}/{net.prefixlen}, no static route: 192.168.1.1:2222 HTTP 200, WAN unchanged")
-    run(*client, "ip", "address", "del", f"{vpn}/{net.prefixlen}", "dev", "wg-test")
-    run(*client, "ip", "address", "add", vpn + "/32", "dev", "wg-test")
-    run(*client, "ip", "route", "add", host, "dev", "wg-test")
     run(*client, "ip", "route", "del", "default", "via", "172.16.0.1")
 
 
@@ -266,16 +265,20 @@ def exercise(hub, cfg, clients):
                 # Ubuntu confines wg-quick to its configuration directory.
                 f = configs.enter_context(tempfile.NamedTemporaryFile(
                     mode="w", dir="/etc/wireguard", suffix=".conf"))
-                f.write(cfg.render(private, net[2+i], public, "192.0.2.1:51871", net[1]))
+                rendered = cfg.render(private, net[2+i], public, "192.0.2.1:51871", net)
+                f.write(rendered)
+                config = configparser.ConfigParser()
+                config.read_string(rendered)
                 f.flush()
                 run(*enter, "ip", "link", "add", "wg-test", "type", "wireguard")
                 run(*enter, "wg", "setconf", "wg-test", "/dev/stdin",
                     data=run("wg-quick", "strip", f.name) + "\n")
-                run(*enter, "ip", "address", "add", f"{net[2+i]}/32", "dev", "wg-test")
+                run(*enter, "ip", "address", "add", config["Interface"]["Address"], "dev", "wg-test")
         refresh()
         for enter in clients:
             run(*enter, "ip", "link", "set", "wg-test", "up")
-            run(*enter, "ip", "route", "add", f"{net[1]}/32", "dev", "wg-test")
+            assert not run(*enter, "ip", "route", "show", "exact", f"{net[1]}/32")
+            assert "dev wg-test" in run(*enter, "ip", "route", "get", str(net[1]))
             assert not run(*enter, "ip", "route", "show", "default")
         for _ in range(50):
             if all(stat[0] for stat in refresh().values()):
@@ -291,10 +294,9 @@ def exercise(hub, cfg, clients):
         assert not run("ip", "route", "show", "default")
         lan_probe(hub, clients, request["peers"])
         connected_return_path(hub, clients, net, request["peers"])
-        # Even if both test clients expand their own routes, forwarding must fail.
+        # Even if both test clients expand their AllowedIPs, forwarding must fail.
         for enter in clients:
             run(*enter, "wg", "set", "wg-test", "peer", public, "allowed-ips", str(net))
-            run(*enter, "ip", "route", "add", str(net), "dev", "wg-test")
         attempt = subprocess.run([*clients[0], "ping", "-c", "1", "-W", "1", str(net[3])],
                                  stdout=subprocess.DEVNULL, timeout=5)
         assert attempt.returncode == 1

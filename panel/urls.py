@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from django import forms
 from django.conf import settings
-from . import wg_views
+from . import wg_views, wireguard
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
@@ -231,7 +231,12 @@ def router_detail(request, pk):
         ),
         default=None,
     )
+    try:
+        wg_network = wireguard.network() if settings.WG_ENDPOINT else None
+    except wireguard.HubError:
+        wg_network = None
     return render(request, "panel/router.html", {
+        "wg_network": wg_network,
         "router": router,
         "panels": panels,
         "wg_available": bool(settings.WG_ENDPOINT),

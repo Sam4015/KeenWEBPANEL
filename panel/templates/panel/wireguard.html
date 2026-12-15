@@ -4,7 +4,7 @@
   </div>
   {% if peer %}
     <div class="wg-values">
-      <div><small>VPN IP</small><strong>{{ peer.ip }}/32</strong></div>
+      <div><small>VPN IP в конфиге</small><strong>{{ peer.ip }}{% if wg_network %}/{{ wg_network.prefixlen }}{% endif %}</strong></div>
       <div><small>Peer на сервере</small><strong>{{ peer.registered|yesno:"Есть,Нет" }}</strong></div>
       <div><small>Последний handshake</small><strong>{{ peer.handshake|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
       <div><small>RX / TX на сервере</small><strong>{{ peer.rx|filesizeformat }} / {{ peer.tx|filesizeformat }}</strong></div>
@@ -12,7 +12,7 @@
       <div><small>RCI{% if peer.rci %} · {% if peer.rci.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %}{% endif %} · {{ peer.rci.checked_at|date:"d.m.Y H:i"|default:"—" }}</small>
         <strong>{% if not peer.rci %}Не настроен{% elif peer.rci.status == "offline" %}RCI недоступен{% else %}{{ peer.rci.get_status_display }}{% endif %}</strong></div>
     </div>
-    <p class="muted">Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>
+    <p class="muted">{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>
     <div class="wg-actions">
       <form method="post" action="{% url 'wg_action' router.pk 'download' %}">{% csrf_token %}<button class="primary">Скачать WireGuard-конфиг</button></form>
       <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>

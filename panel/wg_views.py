@@ -154,7 +154,7 @@ class AppForm(forms.ModelForm):
             else:
                 address.choices += [(settings.WG_LAN_IP, f"LAN · {settings.WG_LAN_IP}")]
                 address.help_text = ("Для LAN разрешите порт на интерфейсе WireGuard роутера "
-                                     f"и проверьте обратный маршрут к {network()[1]}/32.")
+                                     f"и проверьте, что сеть {network()} доступна через этот интерфейс.")
         else:
             address.help_text = "Для доступа по LAN IP включите изоляцию на хабе."
         if self.is_bound and "lan_ip" not in self.data:
