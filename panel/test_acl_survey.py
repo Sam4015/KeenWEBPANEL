@@ -96,3 +96,94 @@ class SurveyTests(TestCase):
             with self.assertRaises(SurveyError):
                 survey("Роман", VPN, LAN, 2222)
             opener.assert_not_called()
+
+
+class DetachedListTests(TestCase):
+    def run_probe(self, scenario="normal", expected="Wireguard1"):
+        # All traffic terminates on a local HTTPS test double.
+        router = Router.objects.create(owner=User.objects.create_user(username="probe"), name="Lab")
+        WireGuardLease.objects.create(router=router, ip=VPN)
+        peer = WireGuardPeer.objects.create(router=router, public=KEY, registered=True)
+        Connection.objects.create(router=router, wg_peer=peer, endpoint=f"https://{HOST}:443",
+                                  method="vpn", auth_method="token", password="fernet$" + encrypt_secret("private"))
+        self.commands = []
+        self.rows = [RULE.copy()]
+        groups = [GROUP.copy()]
+        if scenario == "existing":
+            self.rows.append(dict(RULE, acl="KPT0123456789AB"))
+        if scenario == "disabled":
+            self.rows[0]["disable"] = True
+        label = "KPTABCDEF012345"
+        self.add = f"access-list {label} deny tcp 192.0.2.1 255.255.255.255 198.51.100.1 255.255.255.255 port eq 65534"
+        self.remove = f"no access-list {label}"
+        routes = {"show/version": {"release": "5.01"}, "show/interface": [WG],
+                  IP: {"access-group": groups}, "show/rc/access-list": self.rows}
+
+        def reply(handler, result):
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(json.dumps(result).encode())
+
+        def read(handler):
+            if scenario == "unreachable" and self.commands:
+                handler.send_error(503)
+            else:
+                reply(handler, routes.get(handler.path.removeprefix(BASE)))
+
+        def write(handler):
+            data = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+            command = data.get("parse")
+            self.commands.append((handler.path, data))
+            if scenario == "refused":
+                return reply(handler, [{"status": [{"status": "error", "message": "private"}]}])
+            if command == self.add:
+                row = dict(RULE, acl=label, description="", action="deny", source="192.0.2.1", destination="198.51.100.1",
+                           **{"destination-port": 65534})
+                self.rows.append(row)
+                if scenario == "mixed":
+                    self.rows.append(dict(RULE, acl=label))
+                if scenario == "changed":
+                    row["destination"] = LAN
+                if scenario == "bound":
+                    groups.append({"acl": label, "direction": "out"})
+                if scenario == "lost":
+                    handler.close_connection = True
+                    return
+            elif command == self.remove and scenario != "stuck":
+                self.rows.pop()
+                if scenario == "drift":
+                    self.rows[0]["disable"] = True
+            return reply(handler, {"status": [{"status": "message"}]})
+
+        output = StringIO()
+        with (override_settings(**CONFIG), tls_router() as server, patch.object(Keenetic, "do_GET", read),
+              patch.object(Keenetic, "do_POST", write), patch("scripts.check_wg_acl.time.sleep"),
+              patch("scripts.check_wg_acl.secrets.token_hex", return_value="abcdef012345"), redirect_stdout(output)):
+            survey("Lab", VPN, LAN, 2222, expected)
+            self.assertTrue(all(dest == (VPN, 443) for dest in server.destinations))
+        self.assertNotIn("private", output.getvalue())
+        return output.getvalue()
+
+    def test_round_trip(self):
+        self.assertIn("создан", self.run_probe())
+        self.assertEqual(self.commands, [(BASE, {"parse": self.add}), (BASE, {"parse": self.remove})])
+        self.assertEqual(self.rows, [RULE])
+
+    def test_disconnect_after_creation_is_reconciled_without_reposting(self):
+        self.assertIn("неизвестно", self.run_probe("lost"))
+        self.assertEqual(self.commands, [(BASE, {"parse": self.add}), (BASE, {"parse": self.remove})])
+        self.assertEqual(self.rows, [RULE])
+
+    def test_only_owned_unbound_rule_and_confirmed_peer(self):
+        from django.db import transaction
+        for mode, count, reason in [
+            ("existing", 0, "отменена"), ("wrong", 0, "отменена"), ("disabled", 0, "отменена"),
+            ("mixed", 1, "Автоудаление"), ("changed", 1, "Автоудаление"), ("bound", 1, "Автоудаление"),
+            ("refused", 1, "ошибка RCI"), ("unreachable", 1, "Не повторяйте"),
+            ("stuck", 2, "остался"), ("drift", 2, "изменились исходные"),
+        ]:
+            with self.subTest(mode=mode), transaction.atomic():
+                with self.assertRaisesRegex(SurveyError, reason):
+                    self.run_probe(mode, "Wireguard0" if mode == "wrong" else "Wireguard1")
+                self.assertEqual(len(self.commands), count)
+                transaction.set_rollback(True)
