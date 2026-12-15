@@ -42,7 +42,7 @@ done
 printf '[Service]\nExecStartPre=/usr/bin/test ! -e /run/keen-fail\n' >/run/systemd/system/keen-wg-refresh.service.d/30-fail.conf
 systemctl daemon-reload
 systemctl start keenetic-panel.service
-trap 'journalctl -u keenetic-panel.service -u keen-wg.service -u keen-wg-refresh.service -u "keen-wg-sync@*" -n 55 --no-pager' ERR
+trap 'journalctl -u keenetic-panel.service -u keen-wg.service -u keen-wg-sync.socket -u keen-wg-refresh.service -u keen-wg-check.service -u "keen-wg-sync@*" -n 55 --no-pager' ERR
 activate=("${net[@]}" /usr/bin/python3 -I scripts/activate-hub.py localhost --migrate-root)
 "${activate[@]}" --check
 touch /run/keen-fail

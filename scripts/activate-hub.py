@@ -295,10 +295,11 @@ def activate(args):
             state.write(path, template, 0o644)
         run("systemctl", "daemon-reload")
         state.loaded = True
-        run("systemctl", "start", "keen-wg.service", "keen-wg-sync.socket")
+        run("systemctl", "start", "keen-wg.service")
         if source:
             state.migrate(app, venv, source)
             run("systemctl", "daemon-reload")
+        run("systemctl", "start", "keen-wg-sync.socket")
         run("systemctl", "start", "keen-wg-refresh.service")
         run("systemctl", "start", "keen-wg-check.service")
         require(run("wg", "show", "wg-panel", "listen-port") == str(args.port), "Проверка порта не прошла.")
