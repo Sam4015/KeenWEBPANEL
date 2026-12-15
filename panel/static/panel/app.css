@@ -459,3 +459,7 @@ body{background:var(--bg);color:var(--text);font-family:inherit}
   .wg-actions { gap: 10px; }
   .wg-actions button, .wg-actions a { min-height: 40px; }
 }
+.wg-card p.muted { margin: 16px 0; line-height: 1.5; }
+@media (min-width: 1000px) {
+  .wg-values { grid-template-columns: repeat(3, minmax(0,1fr)); }
+}

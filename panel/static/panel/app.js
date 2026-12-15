@@ -4,7 +4,7 @@ document.querySelectorAll('input[type="password"]').forEach(input=>{const wrappe
 
 const clientDialog=document.querySelector("#client-create-dialog");
 const openClientDialog=()=>{if(!clientDialog)return;if(typeof clientDialog.showModal==="function")clientDialog.showModal();else clientDialog.setAttribute("open","")};
-document.querySelector("[data-open-client-dialog]")?.addEventListener("click",openClientDialog);
+document.querySelectorAll("[data-open-client-dialog]").forEach(button=>button.addEventListener("click",openClientDialog));
 document.querySelectorAll("[data-close-client-dialog]").forEach(button=>button.addEventListener("click",()=>{clientDialog?.close?.();const target=button.dataset.returnToOverview;if(target)window.location.assign(target)}));
 clientDialog?.addEventListener("click",event=>{if(event.target===clientDialog)clientDialog.close()});
 if(clientDialog?.dataset.autoOpen==="true")openClientDialog();

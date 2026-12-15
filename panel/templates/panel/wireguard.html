@@ -35,7 +35,7 @@
         </div>
         <div class="wg-actions">
           {% if proxy_available and peer.registered and peer.enabled %}
-          <form method="post" target="_blank" rel="noopener" action="{% url 'wg_app_action' router.pk app.pk 'open' %}">{% csrf_token %}<button class="primary">Открыть ↗</button></form>
+          <form method="post" target="_blank" rel="noopener" action="{% url 'wg_app_action' router.pk app.pk 'open' %}">{% csrf_token %}<button class="primary">Открыть</button></form>
           {% endif %}
           <a class="client-manage" href="{% url 'wg_app_edit' router.pk app.pk %}">Изменить</a>
           <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return confirm('Удалить приложение и закрыть доступ?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить</button></form>

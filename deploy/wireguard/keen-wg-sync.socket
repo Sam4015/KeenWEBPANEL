@@ -1,7 +1,5 @@
 [Unit]
 Description=KeenWEBPANEL peer synchronization
-Requires=keen-wg.service
-After=keen-wg.service
 PartOf=keen-wg.service
 
 [Socket]
