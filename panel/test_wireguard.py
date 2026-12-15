@@ -1,0 +1,216 @@
+import base64
+import configparser
+import json
+import socket
+import tempfile
+import time
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from django.core.management import call_command
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
+
+from deploy.wireguard import hub
+from .management.commands.check_status import connection_opener, probe_connection, request_router_reboot
+from .models import Connection, Router, User, WireGuardLease, WireGuardPeer
+from .wg_transport import NoRedirect, PeerHandler, outside_hub, target
+from .wireguard import HubError, synchronize
+
+
+SERVER = base64.b64encode(b"a" * 32).decode()
+KEY = base64.b64encode(b"b" * 32).decode()
+NET = hub.network("10.77.0.0/24")
+CONFIG = dict(WG_ENDPOINT="hub.example.com", WG_NETWORK=str(NET), WG_PORT=51871,
+              WG_PROXY_DOMAIN="apps.example.net", WG_PANEL_HOST="panel.example.com",
+              ALLOWED_HOSTS=["testserver", "panel.example.com"])
+
+
+class HelperTests(SimpleTestCase):
+    def test_scoped_device_firewall_and_routes(self):
+        with patch.object(hub, "run") as run:
+            hub.replace({}, {KEY: "10.77.0.2"})
+            run.assert_called_once_with("wg", "set", "wg-panel", "peer", KEY, "allowed-ips", "10.77.0.2/32")
+            hub.replace({KEY: "10.77.0.2"}, {})
+            run.assert_called_with("wg", "set", "wg-panel", "peer", KEY, "remove")
+        self.assertIn('forward iifname "wg-panel" drop', hub.RULES)
+        self.assertIn('forward oifname "wg-panel" drop', hub.RULES)
+        self.assertNotIn("flush", hub.RULES)
+
+    def test_validation(self):
+        for subnet in ["0.0.0.0/0", "127.0.0.0/24", "169.254.169.0/24", "8.8.8.0/24"]:
+            with self.assertRaises(ValueError):
+                hub.network(subnet)
+        for ip in ["10.77.0.0", "10.77.0.1", "10.77.0.255", "10.77.1.1", "1.1.1.1", "0.0.0.0/0"]:
+            with self.assertRaises(ValueError):
+                hub.config(NET, SERVER, {KEY: ip})
+        for key in ["--help", KEY + "\n", SERVER]:
+            with self.assertRaises(ValueError):
+                hub.config(NET, SERVER, {key: "10.77.0.2"})
+
+    @patch.object(hub, "run")
+    def test_interface_route_udp_collision(self, run):
+        run.return_value = '[{"ifname":"wg-panel"}]'
+        with self.assertRaises(ValueError):
+            hub.preflight(NET, 51871)
+        run.side_effect = ["[]", '[{"dst":"10.77.0.0/16"}]']
+        with self.assertRaises(ValueError):
+            hub.preflight(NET, 51871)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("0.0.0.0", 0))
+            run.side_effect = ["[]", '[{"dst":"default"}]']
+            with self.assertRaises(OSError):
+                hub.preflight(NET, sock.getsockname()[1])
+
+    def test_kernel_failure_restores_previous_peers(self):
+        peers = {KEY: str(NET[2])}
+        with patch.object(hub, "run", side_effect=["51871", "", OSError()]), patch.object(
+            hub, "snapshot", side_effect=[{}, peers, peers]
+        ), patch.object(hub, "replace") as replace:
+            with self.assertRaises(OSError):
+                hub.sync(NET, 51871, {"network": str(NET), "port": 51871, "peers": peers}, SERVER)
+            replace.assert_called_with(peers, {})
+
+    @override_settings(**CONFIG)
+    def test_dns_cannot_rebind_legacy_connection_to_peer(self):
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.77.0.2", 443))]), patch(
+            "socket.create_connection"
+        ) as connect:
+            with self.assertRaises(OSError):
+                outside_hub(("attacker.invalid", 443), 5, None)
+            connect.assert_not_called()
+
+
+@override_settings(**CONFIG)
+class PeerTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="owner")
+        self.client.force_login(self.owner)
+        self.router = Router.objects.create(owner=self.owner, name="Keenetic")
+        self.path = f"/routers/{self.router.pk}/"
+        self.kernel = {}
+        self.stamp = 0
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.settings_lock = override_settings(KEEN_WG_LOCK=Path(self.directory.name) / "lock")
+        self.settings_lock.enable()
+        self.addCleanup(self.settings_lock.disable)
+        self.service = self.enterContext(patch("panel.wireguard.reconcile", side_effect=self.apply))
+
+    def apply(self, peers):
+        self.kernel = {p.public: p.ip for p in peers if p.enabled}
+        hub.config(NET, SERVER, self.kernel)
+        return {"stats": {key: [self.stamp, 100, 200] for key in self.kernel}, "public": SERVER}
+
+    def post(self, action):
+        return self.client.post(self.path + "wg/" + action + "/", {"confirm": action}, secure=True)
+
+    def test_multiple_configs_rotation_restart_and_revocation(self):
+        self.post("create")
+        peer = WireGuardPeer.objects.get()
+        self.assertEqual(peer.state, "Ожидает подключения")
+        other = Router.objects.create(owner=self.owner, name="Same LAN")
+        synchronize(other, "create")
+        self.assertEqual(set(self.kernel.values()), {str(NET[2]), str(NET[3])})
+        response = self.post("download")
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertIn(".conf", response.headers["Content-Disposition"])
+        self.assertEqual(response.content, self.post("download").content)
+        cfg = configparser.ConfigParser()
+        cfg.read_string(response.content.decode())
+        self.assertEqual(cfg["Peer"]["Endpoint"], "hub.example.com:51871")
+        self.assertEqual(cfg["Peer"]["AllowedIPs"], "10.77.0.1/32")
+        self.assertEqual(cfg["Peer"]["PersistentKeepalive"], "25")
+        self.assertEqual(cfg["Peer"]["PublicKey"], SERVER)
+        self.assertEqual(cfg["Interface"]["Address"], "10.77.0.2/32")
+        raw = cfg["Interface"]["PrivateKey"]
+        self.assertNotIn(raw, peer.encrypted_key)
+        key = X25519PrivateKey.from_private_bytes(base64.b64decode(raw))
+        self.assertEqual(key.public_key().public_bytes_raw(), base64.b64decode(peer.public))
+        self.post("rotate")
+        self.assertNotIn(peer.public, self.kernel)
+        self.assertNotIn(raw.encode(), self.post("download").content)
+        self.post("disable")
+        self.assertEqual(len(self.kernel), 1)
+        self.post("enable")
+        expected = self.kernel
+        self.kernel = {}
+        call_command("wg_sync")
+        self.assertEqual(self.kernel, expected)
+        self.post("delete")
+        self.assertEqual(len(self.kernel), 1)
+        self.post("create")
+        self.assertEqual(WireGuardLease.objects.count(), 2)
+
+    def test_confirm_authorization_and_ui(self):
+        self.post("create")
+        response = self.client.get(self.path, secure=True)
+        self.assertContains(response, "Скачать WireGuard-конфиг")
+        self.assertContains(response, "Ожидает подключения")
+        self.assertNotContains(response, WireGuardPeer.objects.get().encrypted_key)
+        self.assertEqual(self.client.post(self.path + "wg/delete/", secure=True).status_code, 400)
+        self.client.post(self.path + "delete/", secure=True)
+        self.assertTrue(Router.objects.exists())
+        self.assertEqual(self.client.get(self.path + "wg/download/", secure=True).status_code, 405)
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        self.assertEqual(client.post(self.path + "wg/download/", secure=True).status_code, 403)
+        self.client.force_login(User.objects.create_user(username="other"))
+        for op in ("download", "rotate", "delete", "enable", "rci", "apps/add"):
+            self.assertEqual(self.post(op).status_code, 404)
+        self.client.logout()
+        self.assertEqual(self.post("download").status_code, 302)
+
+    def test_rollback_on_failure(self):
+        self.post("create")
+        old = WireGuardPeer.objects.get().public
+        with patch("panel.wireguard.record", side_effect=HubError("failed")):
+            self.post("rotate")
+        self.assertEqual(WireGuardPeer.objects.get().public, old)
+        self.assertEqual(list(self.kernel), [old])
+
+    def test_rcI_and_handshake_independent(self):
+        self.stamp = int(time.time())
+        self.post("create")
+        data = {"auth_method": "token", "port": 80, "password": "test-token"}
+        url = self.path + "wg/rci/"
+        self.client.post(url, data, secure=True)
+        self.assertFalse(Connection.objects.exists())
+        self.client.post(url, {**data, "internal": "on"}, secure=True)
+        c = Connection.objects.get()
+        self.assertEqual(c.endpoint, "http://10.77.0.2:80")
+        opener = connection_opener(c)
+        self.assertIn(("X-NDMA-TKN", "test-token"), opener.addheaders)
+        self.assertTrue(any(isinstance(h, PeerHandler) for h in opener.handlers))
+        self.assertTrue(any(isinstance(h, NoRedirect) for h in opener.handlers))
+        with patch("panel.management.commands.check_status.connection_opener") as factory:
+            factory.return_value.open.side_effect = HTTPError(c.endpoint, 403, "", {}, None)
+            call_command("wg_check")
+        c.refresh_from_db()
+        self.assertEqual(c.status, "offline")
+        self.assertEqual(c.wg_peer.state, "Туннель доступен")
+        self.assertContains(self.client.get(self.path, secure=True), "RCI недоступен")
+        c.wg_peer.handshake -= timedelta(minutes=5)
+        self.assertEqual(c.wg_peer.state, "Офлайн")
+        self.client.post(url, {**data, "auth_method": "digest", "username": "admin", "internal": "on"}, secure=True)
+        c.refresh_from_db()
+        with patch("panel.management.commands.check_status.password_opener") as password:
+            connection_opener(c)
+            password.assert_called_once_with(c.endpoint, "admin", "test-token")
+        c.endpoint = "http://10.77.0.3:80"
+        self.assertEqual(probe_connection(c), (False, ""))
+        self.assertFalse(request_router_reboot(c))
+
+    def test_app_fixed_to_own_peer(self):
+        self.post("create")
+        path = self.path + "wg/apps/add/"
+        data = {"name": "AWG Manager", "scheme": "http", "port": "2222", "ip": "169.254.169.254"}
+        self.client.post(path, data, secure=True)
+        app = self.router.wg.apps.get()
+        self.assertEqual(target(app.peer, app.scheme, app.port), "http://10.77.0.2:2222")
+        for patch_data in ({"scheme": "file"}, {"port": 0}, {"port": 65536}, {}):
+            self.assertEqual(self.client.post(path, {**data, **patch_data}, secure=True).status_code, 200)
+        self.assertEqual(app.peer.apps.count(), 1)
