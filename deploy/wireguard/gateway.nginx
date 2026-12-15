@@ -1,0 +1,27 @@
+# http context. Replace apps.example.net with the isolated wildcard DNS zone.
+map $http_upgrade $keen_connection {
+    default upgrade;
+    '' close;
+}
+server {
+    listen 443 ssl;
+    server_name *.apps.example.net;
+    ssl_certificate /etc/letsencrypt/live/apps.example.net/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/apps.example.net/privkey.pem;
+    access_log off;
+    error_log /dev/null;
+    client_max_body_size 16m;
+    if ($ssl_server_name != $host) { return 421; }
+    location / {
+        proxy_pass http://127.0.0.1:9187;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $keen_connection;
+        proxy_redirect off;
+        proxy_ignore_headers X-Accel-Redirect Set-Cookie;
+        proxy_buffering off;
+        proxy_read_timeout 90s;
+    }
+}

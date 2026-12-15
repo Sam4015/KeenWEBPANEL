@@ -1,0 +1,7 @@
+[Timer]
+OnBootSec=35s
+OnUnitActiveSec=120s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
