@@ -465,3 +465,12 @@ body{background:var(--bg);color:var(--text);font-family:inherit}
 }
 
 .form-card p[hidden]{display:none}
+.wg-firewall { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.wg-firewall summary { cursor: pointer; font-weight: 600; }
+.wg-firewall form, .wg-firewall details { margin: 14px 0 0; }
+.wg-login { margin: 0; min-width: 0; max-width: 100%; }
+.wg-login small { display: block; max-width: 32ch; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+.wg-login button:disabled { opacity: .65; cursor: not-allowed; }
+.client-panel-entry .wg-login { width: 100%; }
+.client-panel-entry .wg-login button { background: none; border: 0; padding: 5px 0; }
+.wg-login svg { vertical-align: middle; flex-shrink: 0; }

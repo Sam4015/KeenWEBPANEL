@@ -22,7 +22,7 @@ from .management.commands.check_status import (
     request_firmware_update,
     request_router_reboot,
 )
-from .models import Connection, PanelLink, ROUTER_DOMAIN_RE, Router
+from .models import Connection, LocalApp, PanelLink, ROUTER_DOMAIN_RE, Router
 
 
 def must_rotate(view):
@@ -168,7 +168,8 @@ def router_list(request):
 
 @must_rotate
 def clients(request):
-    routers = Router.objects.filter(owner=request.user).prefetch_related("connections")
+    routers = Router.objects.filter(owner=request.user).select_related("wg", "wireguardlease").prefetch_related(
+        "connections", "wg__apps")
     client_panels = {}
     for panel in PanelLink.objects.filter(owner=request.user, router__in=routers).select_related("router"):
         client_panels.setdefault(panel.router_id, []).append(panel)
@@ -240,7 +241,6 @@ def router_detail(request, pk):
         "router": router,
         "panels": panels,
         "wg_available": bool(settings.WG_ENDPOINT),
-        "proxy_available": wg_views.proxy_enabled(),
         "client_title": primary_connection.name if primary_connection else router.name,
         "device_model": latest_model_connection.device_model if latest_model_connection else "",
     })
@@ -675,7 +675,11 @@ def panels_edit(request):
 
 @must_rotate
 def panels(request):
-    return render(request, "panel/panels.html", {"panels": PanelLink.objects.filter(owner=request.user).select_related("router", "owner")})
+    return render(request, "panel/panels.html", {
+        "panels": PanelLink.objects.filter(owner=request.user).select_related("router", "owner"),
+        "apps": LocalApp.objects.filter(peer__router__owner=request.user)
+                .select_related("peer__router__wireguardlease").order_by("peer__router__name", "name", "port"),
+    })
 
 
 @must_rotate

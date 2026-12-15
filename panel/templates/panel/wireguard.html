@@ -35,9 +35,7 @@
             {{ app.checked_at|date:"d.m.Y H:i" }}</small>
         </div>
         <div class="wg-actions">
-          {% if proxy_available and peer.registered and peer.enabled %}
-          <form method="post" target="_blank" rel="noopener" action="{% url 'wg_app_action' router.pk app.pk 'open' %}">{% csrf_token %}<button class="primary">Открыть</button></form>
-          {% endif %}
+          {% include "panel/wg_login.html" %}
           <a class="client-manage" href="{% url 'wg_app_edit' router.pk app.pk %}">Изменить</a>
           <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return confirm('Удалить приложение и закрыть доступ?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить</button></form>
         </div>
@@ -45,7 +43,29 @@
     {% empty %}
       <p class="muted">Можно добавить Keenetic Web UI, AWG Manager, HydraRoute Neo или другое приложение этого роутера.</p>
     {% endfor %}
-    {% if not proxy_available %}<p class="muted">Для открытия приложений настройте HTTPS-прокси на сервере.</p>{% endif %}
+    <details class="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
+      <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>
+      <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Проверка каждые две минуты. Ручные правила сохраняются.</p>
+      {% if peer.firewall_message %}<p role="status">{{ peer.firewall_message }} <small>{{ peer.firewall_checked_at|date:"d.m.Y H:i" }}</small></p>{% endif %}
+      {% if peer.permits.exists %}
+        <details><summary>Списки под контролем панели</summary>
+          {% for rule in peer.permits.all %}<small>{{ rule.label }} · {{ rule.device }} · {{ rule.source }} → {{ rule.destination }}:{{ rule.port }}</small>{% endfor %}
+        </details>
+      {% endif %}
+      {% if peer.firewall_enabled %}
+        <form method="post" action="{% url 'wg_action' router.pk 'firewall-off' %}" onsubmit="return confirm('Отключить автоматизацию и отозвать разрешения панели?')">{% csrf_token %}
+          <button class="secondary" name="confirm" value="firewall-off">Отключить и отозвать правила</button>
+        </form>
+      {% elif peer.permits.exists %}
+        <p>Оставьте туннель и HTTPS RCI включёнными до завершения отзыва.</p>
+      {% elif peer.rci.endpoint|slice:":8" == "https://" %}
+        <form method="post" action="{% url 'wg_action' router.pk 'firewall-on' %}" onsubmit="return confirm('Разрешить панели изменять межсетевой экран этого роутера для всех добавленных приложений?')">{% csrf_token %}
+          <button class="secondary" name="confirm" value="firewall-on">Включить управление правилами</button>
+        </form>
+      {% else %}
+        <a class="client-manage" href="{% url 'wg_rci' router.pk %}">Настроить HTTPS RCI для управления правилами</a>
+      {% endif %}
+    </details>
   {% elif wg_available %}
     <p class="muted">Для подключения через NAT достаточно штатного клиента WireGuard на роутере.</p>
     <form method="post" action="{% url 'wg_action' router.pk 'create' %}">{% csrf_token %}<button class="primary">Создать подключение WireGuard</button></form>

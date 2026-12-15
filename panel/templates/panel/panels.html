@@ -1,4 +1,17 @@
 {% extends "panel/base.html" %}
 {% block title %}Панели{% endblock %}
-{% block content %}<section class="page-head"><div><div class="eyebrow">ССЫЛКИ И ДОСТУП</div><h1>Панели</h1><p class="muted">Домены панелей и их привязка к роутерам.</p></div><a class="primary button-link" href="{% url 'panels_edit' %}">Редактировать домены</a></section>
-<div class="grid">{% for panel in panels %}<article class="panel-card"><div class="panel-symbol">↗</div><div class="panel-info"><strong><a href="https://{{ panel.domain }}/" rel="noreferrer">{{ panel.domain }}</a></strong><p class="muted">{{ panel.get_kind_display }}</p></div><div><small>Владелец</small><strong>{{ panel.owner.username }}</strong></div><div><small>Связь</small><strong>{{ panel.router.name|default:"Самостоятельная панель" }}</strong></div><span class="status-text {{ panel.status }}">{{ panel.get_status_display }}</span></article>{% empty %}<div class="empty-state"><h3>Панелей пока нет</h3><p>Добавьте домен веб-интерфейса роутера или дополнительной панели.</p><a class="primary button-link" href="{% url 'panels_edit' %}">Добавить домены</a></div>{% endfor %}</div>{% endblock %}
+{% block content %}<section class="page-head"><div><div class="eyebrow">ССЫЛКИ И ДОСТУП</div><h1>Панели</h1><p class="muted">Веб-приложения роутеров и домены панелей.</p></div><a class="primary button-link" href="{% url 'panels_edit' %}">Редактировать домены</a></section>
+{% if apps %}
+<section class="connection-card wg-card">
+  <h2>Приложения через WireGuard</h2>
+  {% for app in apps %}
+  <div class="wg-app">
+    <div><strong>{{ app.name }}</strong> · {{ app.port }}
+      <small><a class="client-manage" href="{% url 'router' app.peer.router_id %}">{{ app.peer.router.name }}</a> · {{ app.get_login_mode_display }}</small>
+    </div>
+    {% include "panel/wg_login.html" %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+<div class="grid">{% for panel in panels %}<article class="panel-card"><div class="panel-symbol">↗</div><div class="panel-info"><strong><a href="https://{{ panel.domain }}/" rel="noreferrer">{{ panel.domain }}</a></strong><p class="muted">{{ panel.get_kind_display }}</p></div><div><small>Владелец</small><strong>{{ panel.owner.username }}</strong></div><div><small>Связь</small><strong>{{ panel.router.name|default:"Самостоятельная панель" }}</strong></div><span class="status-text {{ panel.status }}">{{ panel.get_status_display }}</span></article>{% empty %}{% if not apps %}<div class="empty-state"><h3>Панелей пока нет</h3><p>Добавьте домен веб-интерфейса роутера или дополнительной панели.</p><a class="primary button-link" href="{% url 'panels_edit' %}">Добавить домены</a></div>{% endif %}{% endfor %}</div>{% endblock %}

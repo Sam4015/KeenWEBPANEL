@@ -91,7 +91,13 @@
           <a class="client-panel-edit" href="{% url 'panel_access_edit' client.router.pk panel.pk %}">Изменить</a>
         </div>
         {% empty %}
-        <span class="client-cell-empty">Панели не добавлены</span>
+        {% if not client.router.wg.apps.all %}<span class="client-cell-empty">Панели не добавлены</span>{% endif %}
+        {% endfor %}
+        {% for app in client.router.wg.apps.all %}
+        <div class="client-panel-entry">
+          {% include "panel/wg_login.html" with compact=True %}
+          <a class="client-panel-edit" href="{% url 'wg_app_edit' client.router.pk app.pk %}">WireGuard · Изменить</a>
+        </div>
         {% endfor %}
       </div>
 

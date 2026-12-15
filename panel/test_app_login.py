@@ -41,6 +41,29 @@ class AppLoginTests(TransactionTestCase):
         return (re.search('action="https://([^/]+)', html)[1],
                 re.search('name="ticket" value="([^"]+)"', html)[1])
 
+    def test_entry_button_on_all_owner_pages_and_no_exposure_to_others(self):
+        app = self.create(name="My service")
+        path = f"{self.path}{app.pk}/open/"
+        pages = ["/clients/", "/panels/", f"/routers/{self.router.pk}/"]
+        for page in pages:
+            response = self.client.get(page, secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+            self.assertContains(response, f'action="{path}"')
+            self.assertContains(response, 'aria-label="Войти в My service через WireGuard, порт 4321')
+            self.assertNotContains(response, 'disabled aria-describedby="reason-')
+            self.assertNotContains(response, PASSWORD)
+            self.assertNotContains(response, 'name="ticket"')
+        self.assertFalse(ProxyGrant.objects.exists())
+        with override_settings(WG_PROXY_DOMAIN=""):
+            response = self.client.get("/clients/", secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+            self.assertContains(response, 'disabled aria-describedby="reason-')
+            self.assertContains(response, "нужен HTTPS-прокси")
+            self.assertEqual(self.client.post(path, secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"]).status_code, 400)
+        self.client.force_login(User.objects.create_user(username="other"))
+        for page in pages[:2]:
+            response = self.client.get(page, secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+            self.assertNotContains(response, path)
+            self.assertNotContains(response, "My service")
+
     def test_create_keep_rebind_remove_and_revoke(self):
         app = self.create()
         self.assertEqual(credentials(app), ("test-user", PASSWORD))

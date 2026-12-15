@@ -2,6 +2,7 @@ import hashlib
 import secrets
 import uuid
 from datetime import timedelta
+from functools import wraps
 from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
@@ -19,6 +20,8 @@ from django.views.decorators.http import require_POST
 from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
+from .wg_firewall import FirewallError, peer_lock, pending
+from .wg_transport import target
 from .wireguard import HubError, client_config, network, slot, synchronize
 
 
@@ -37,13 +40,65 @@ def proxy_enabled():
     return not host.endswith("." + domain) and not domain.endswith("." + host)
 
 
+def entry_problem(request, app):
+    if not proxy_enabled():
+        return "На сервере нужен HTTPS-прокси приложений."
+    if not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST:
+        return "Откройте панель через https://" + settings.WG_PANEL_HOST
+    if not app.peer.enabled or not app.peer.registered:
+        return "Включите WireGuard и проверьте регистрацию на сервере."
+    try:
+        target(app.peer, app.scheme, app.port, app.lan_ip)
+    except (OSError, ValueError, HubError):
+        return "Проверьте адрес приложения и настройки хаба."
+    return ""
+
+
+def serialized(view):
+    @wraps(view)
+    def locked(request, pk, *args, **kwargs):
+        if request.method != "POST" or kwargs.get("operation") in {"open", "download", "refresh", "create"}:
+            return view(request, pk, *args, **kwargs)
+        router = get_object_or_404(Router, pk=pk, owner=request.user)
+        if not hasattr(router, "wg"):
+            return view(request, pk, *args, **kwargs)
+        try:
+            with peer_lock(router.wg.ip):
+                return view(request, pk, *args, **kwargs)
+        except FirewallError as exc:
+            messages.error(request, str(exc))
+            return redirect("router", pk=pk)
+    return locked
+
+
+def firewall(request, router, enable):
+    peer = get_object_or_404(WireGuardPeer, router=router)
+    if enable:
+        if not hasattr(peer, "rci") or not peer.rci.endpoint.startswith("https://"):
+            messages.error(request, "Сначала настройте RCI по HTTPS.")
+            return redirect("router", pk=router.pk)
+        if not peer.firewall_enabled and peer.permits.exists():
+            messages.error(request, "Дождитесь завершения отзыва предыдущих правил.")
+            return redirect("router", pk=router.pk)
+    peer.firewall_enabled = enable
+    peer.firewall_checked_at = None
+    peer.firewall_message = ("Ожидается фоновая проверка." if enable else
+                             "Ожидается отзыв разрешений." if peer.permits.exists() else "Управляемых правил нет.")
+    peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
+    return redirect("router", pk=router.pk)
+
+
 @require_POST
 @never_cache
 @sensitive_variables()
+@serialized
 def action(request, pk, operation):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
-    if operation in {"disable", "delete", "rotate"} and request.POST.get("confirm") != operation:
+    if (operation in {"disable", "delete", "rotate", "firewall-on", "firewall-off"}
+            and request.POST.get("confirm") != operation):
         return HttpResponseBadRequest("Подтвердите действие.")
+    if operation in {"firewall-on", "firewall-off"}:
+        return firewall(request, router, operation == "firewall-on")
     try:
         if operation in {"download", "refresh"}:
             public = synchronize()
@@ -93,6 +148,7 @@ class RCIForm(forms.Form):
 
 
 @sensitive_post_parameters("password")
+@serialized
 def rci(request, pk):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     initial = {}
@@ -110,6 +166,9 @@ def rci(request, pk):
     form = RCIForm(post, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
+        if data["scheme"] != "https" and (peer.firewall_enabled or peer.permits.exists()):
+            form.add_error("scheme", "Для управления правилами требуется HTTPS. Сначала завершите отзыв.")
+            return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
         host = data["hostname"].lower() if data["scheme"] == "https" else peer.ip
         Connection.objects.update_or_create(wg_peer=peer, defaults={
             "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
@@ -118,6 +177,7 @@ def rci(request, pk):
             "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",
             "checked_at": None, "diagnostic_message": "", "firmware_update_available": None,
         })
+        pending(peer)
         messages.success(request, "Настройки RCI сохранены. Для проверки связи нажмите «Проверить сейчас».")
         return redirect("router", pk=pk)
     return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
@@ -153,10 +213,15 @@ class AppForm(forms.ModelForm):
                 address.help_text = str(exc)
             else:
                 address.choices += [(settings.WG_LAN_IP, f"LAN · {settings.WG_LAN_IP}")]
-                address.help_text = ("Для LAN разрешите порт на интерфейсе WireGuard роутера "
-                                     f"и проверьте, что сеть {network()} доступна через этот интерфейс.")
+                address.help_text = f"Проверьте, что сеть {network()} доступна через WireGuard."
         else:
             address.help_text = "Для доступа по LAN IP включите изоляцию на хабе."
+        if self.instance.peer.firewall_enabled:
+            self.fields["port"].help_text += (
+                " После сохранения панель запросит доступ к этому TCP-порту только с IP хаба через WireGuard."
+            )
+        else:
+            self.fields["port"].help_text += " Разрешите порт вручную или включите управление правилами в карточке."
         if self.is_bound and "lan_ip" not in self.data:
             self.data = self.data.copy()
             self.data["lan_ip"] = self.instance.lan_ip
@@ -219,6 +284,7 @@ class AppForm(forms.ModelForm):
 
 @never_cache
 @sensitive_post_parameters("login", "password")
+@serialized
 def app_edit(request, pk, app_pk=None):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     app = get_object_or_404(peer.apps, pk=app_pk) if app_pk else LocalApp(peer=peer)
@@ -230,6 +296,7 @@ def app_edit(request, pk, app_pk=None):
                     ProxyGrant.objects.filter(app=app).delete()
                 app.status, app.checked_at = "unknown", None
                 form.save()
+                pending(peer)
             return redirect("router", pk=pk)
         except IntegrityError:
             form.add_error("port", "Такой адрес уже зарегистрирован.")
@@ -239,16 +306,19 @@ def app_edit(request, pk, app_pk=None):
 @require_POST
 @never_cache
 @sensitive_variables()
+@serialized
 def app_action(request, pk, app_pk, operation):
     app = get_object_or_404(LocalApp, pk=app_pk, peer__router_id=pk, peer__router__owner=request.user)
     if operation == "delete" and request.POST.get("confirm") == operation:
-        app.delete()
+        with transaction.atomic():
+            app.delete()
+            pending(app.peer)
         return redirect("router", pk=pk)
-    if app.lan_ip and (not settings.WG_LAN_SLOTS or app.lan_ip != settings.WG_LAN_IP):
-        return HttpResponseBadRequest("LAN IP недоступен. Проверьте конфигурацию хаба.")
-    if (operation != "open" or not proxy_enabled() or not app.peer.enabled
-            or not app.peer.registered or not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST):
-        return HttpResponseBadRequest("Проверьте доступность WireGuard и домены прокси.")
+    if operation != "open":
+        return HttpResponseBadRequest("Подтвердите действие.")
+    problem = entry_problem(request, app)
+    if problem:
+        return HttpResponseBadRequest(problem)
     ticket = secrets.token_urlsafe(32)
     grant = ProxyGrant.objects.create(
         app=app, session_id=request.session.session_key, host_id=uuid.uuid4(),
