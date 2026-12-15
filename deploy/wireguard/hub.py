@@ -62,7 +62,9 @@ def up(net, port, key):
     try:
         run("ip", "link", "add", DEVICE, "type", "wireguard")
         try:
-            run("wg", "set", DEVICE, "listen-port", str(port), "private-key", str(key))
+            # Keep credential paths private to the helper. wg only reads a pipe.
+            run("wg", "set", DEVICE, "listen-port", str(port), "private-key", "/dev/stdin",
+                data=key.read_text())
             run("ip", "address", "add", f"{net[1]}/{net.prefixlen}", "dev", DEVICE)
             run("ip", "link", "set", DEVICE, "mtu", "1380", "up")
             public = run("wg", "show", DEVICE, "public-key")
