@@ -195,13 +195,16 @@ class Panel(BaseHTTPRequestHandler):
 HTTPServer(("192.168.1.1", 2222), Panel).serve_forever()
 PY
 listener=$!
-for attempt in {1..25}; do
-    if "${net[@]}" ping -c1 -W1 10.77.0.3 >/dev/null; then break; fi
-done
+trap 'kill "$listener" 2>/dev/null || true' EXIT
+# A WG handshake can finish before Python starts listening. Wait for a real
+# unauthenticated GET through the same device as the second panel.
+"${net[@]}" runuser -u keenetic-webpanel -- curl -q --noproxy '*' --interface 'if!kwg-lan-1' \
+    --retry 8 --retry-connrefused --retry-delay 1 --max-time 2 -fsS -o /dev/null http://192.168.1.1:2222/
 host=$(cat "$data/host")
 get=("${net[@]}" curl -q --noproxy '*' --resolve "$host:443:127.0.0.1" --max-time 10 -fsS)
 "${get[@]}" -c "$lab/cookies" -H 'Origin: https://lab.example.net' --data-binary "@$data/body" "https://$host/.keen-entry" >/dev/null
 "${get[@]}" -b "$lab/cookies" "https://$host/" | grep -Fx 'authenticated on isolated router'
 if grep -q 'lab-cookie' "$lab/cookies"; then exit 1; fi
 kill "$listener"
+trap - EXIT
 "${net[@]}" "$lab/usr/sbin/nginx" -c "$lab/nginx.conf" -s quit
