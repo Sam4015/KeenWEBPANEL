@@ -25,6 +25,8 @@ class GatewayTests(TransactionTestCase):
         self.path = f"/routers/{router.pk}/wg/apps/{self.app.pk}/open/"
         response = self.client.post(self.path, secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
         self.assertIn("no-store", response.headers["Cache-Control"])
+        # A no-referrer navigation can send Origin: null on the cross-site POST.
+        self.assertContains(response, 'name="referrer" content="strict-origin"')
         html = response.content.decode()
         self.ticket = re.search('name="ticket" value="([^"]+)"', html)[1]
         self.host = re.search('action="https://([^/]+)', html)[1]
@@ -83,6 +85,7 @@ class GatewayTests(TransactionTestCase):
             url = gateway.make_url
             self.assertEqual((await client.get(url("/"), headers=headers)).status, 403)
             self.assertEqual((await client.post(url(ENTRY), data=data, headers=headers)).status, 403)
+            self.assertEqual((await client.post(url(ENTRY), data=data, headers=dict(auth, Origin="null"))).status, 403)
             entry = await client.post(url(ENTRY), data=data, headers=auth)
             if not active:
                 self.assertEqual(entry.status, 403)
