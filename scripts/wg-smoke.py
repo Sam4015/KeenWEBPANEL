@@ -2,6 +2,7 @@
 from contextlib import ExitStack, contextmanager
 import importlib.util
 import os
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -75,6 +76,61 @@ def smoke():
         exercise(hub, cfg, clients)
 
 
+def lan_probe(hub, clients, peers):
+    """Two clients with the same LAN address must answer only for the selected peer."""
+    tool = load("probe", "scripts/check-wg-lan.py")
+    tool.STATE = hub.STATE.parent
+    (tool.STATE / "lock").touch()
+    tool.DB = tool.STATE / "test.sqlite3"
+    db = sqlite3.connect(tool.DB)
+    db.executescript("""
+        CREATE TABLE panel_router(id, name);
+        CREATE TABLE panel_wireguardlease(router_id, ip);
+        CREATE TABLE panel_wireguardpeer(router_id, public, enabled, registered);
+    """)
+    for i, (key, vpn) in enumerate(peers.items()):
+        db.execute("INSERT INTO panel_router VALUES (?,?)", (i, f"Router{i}"))
+        db.execute("INSERT INTO panel_wireguardlease VALUES (?,?)", (i, vpn))
+        db.execute("INSERT INTO panel_wireguardpeer VALUES (?,?,1,1)", (i, key))
+    db.commit()
+    db.close()
+    # Emulate the VPS uplink inside the disposable namespace only.
+    run("ip", "route", "add", "default", "via", "192.0.2.2")
+    run("sysctl", "-qw", "net.ipv4.conf.wg-panel.rp_filter=2")
+    services = [tool.service("http:2222"), tool.service("http:8080")]
+    before = run("ip", "-4", "route", "show", "table", "all")
+    try:
+        try:
+            tool.probe("Router1", "10.77.0.2", services)
+        except RuntimeError as err:
+            assert "VPN IP" in str(err)
+        else:
+            raise AssertionError("Wrong peer accepted")
+        with ExitStack() as stack:
+            for i, ns in enumerate(clients):
+                listener = stack.enter_context(subprocess.Popen([*ns, "python3", "-I", "-u", "-c", """
+import socket, sys
+with socket.create_server(("192.168.1.1", 2222)) as server:
+    server.settimeout(20)
+    print("ready")
+    conn, peer = server.accept()
+    with conn:
+        assert peer[0] == "10.77.0.1"
+        assert conn.recv(1024).startswith(b"GET / ")
+        conn.sendall(f"HTTP/1.0 {sys.argv[1]} lab\\r\\n\\r\\n".encode())
+""", str(200 + i)], stdout=subprocess.PIPE, text=True))
+                assert listener.stdout.readline().strip() == "ready"
+            for i, vpn in enumerate(peers.values()):
+                result = tool.probe(f"Router{i}", vpn, services)
+                assert result == [f"TCP OK, HTTP {200 + i}", "TCP refused"], result
+                assert hub.snapshot() == peers
+        assert tool.probe("Router0", "10.77.0.2", services) == ["TCP refused"] * 2
+        assert hub.snapshot() == peers
+        assert run("ip", "-4", "route", "show", "table", "all") == before
+    finally:
+        run("ip", "route", "del", "default", "via", "192.0.2.2")
+
+
 def exercise(hub, cfg, clients):
     net = hub.network("10.77.0.0/24")
     with tempfile.TemporaryDirectory() as tmp:
@@ -123,6 +179,7 @@ def exercise(hub, cfg, clients):
             run("ping", "-c", "1", "-W", "2", ip)
         assert all(all(stat) for stat in refresh().values())
         assert not run("ip", "route", "show", "default")
+        lan_probe(hub, clients, request["peers"])
         # Even if both test clients expand their own routes, forwarding must fail.
         for enter in clients:
             run(*enter, "wg", "set", "wg-test", "peer", public, "allowed-ips", str(net))
