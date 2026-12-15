@@ -54,9 +54,9 @@ def prop(name):
     return run("systemctl", "show", PANEL, "--property=" + name, "--value")
 
 
-def installed_files(app):
+def installed_files(app, expected=FILES):
     files = {}
-    for name, digest in FILES.items():
+    for name, digest in expected.items():
         data = (app / "deploy/wireguard" / name).read_bytes()
         require(hashlib.sha256(data).hexdigest() == digest, f"Другая версия {name}, остановка.")
         files[name] = data.decode()
@@ -114,7 +114,7 @@ def units(files, user, group, env, app, venv):
         if name == "keen-wg-sync.socket":
             template = template.replace("SocketGroup=keenetic-webpanel\nSocketMode=0660",
                                         f"SocketUser={user}\nSocketGroup=root\nSocketMode=0600")
-        if name in ("keen-wg-refresh.service", "keen-wg-check.service"):
+        if name in ("keen-wg-refresh.service", "keen-wg-check.service", PROXY):
             template = (template.replace("User=keenetic-webpanel", f"User={user}" + (f"\nGroup={group}" if group else ""))
                         .replace("/opt/keenetic-webpanel/.venv", str(venv))
                         .replace("/opt/keenetic-webpanel", str(app))
@@ -259,6 +259,136 @@ def panel_ok(host):
     raise RuntimeError("Страница входа не прошла проверку HTTPS.")
 
 
+NGINX = ["nginx"]
+NGINX_SITE = Path("/etc/nginx/conf.d/keen-wg-apps.conf")
+PROXY = "keen-wg-proxy.service"
+APP_FILES = {
+    PROXY: "ad00419e7b6c155484b327f40a53b5a7f5bdc6e069cf712105df2fd637763076",
+    "gateway.nginx": "2102b1376472119fe3f1a56bd730c22cbb6596b8d3921c9191e5a8db1e9f9ef7",
+}
+
+
+def activate_apps(args, app, user, group, env, venv):
+    """One-time extension of an existing hub. Preserve keys, leases and panel site."""
+    domain = args.apps_domain
+    cert = args.cert_name or domain
+    require(len(domain) <= 220 and re.fullmatch(
+        r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]", domain)
+        and not domain.endswith("." + args.host) and not args.host.endswith("." + domain)
+        and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", cert), "Проверьте домен прокси и имя сертификата.")
+    require(not args.migrate_root and prop("User") == user, "Нужен активированный хаб без root-панели.")
+    require((app / "panel/migrations/0014_local_app_lan.py").is_file(), "Сначала обновите панель и примените миграции.")
+    run("systemctl", "is-active", "--quiet", *BOOT)
+    for service in BOOT:
+        require(run("systemctl", "is-active", service) == "active", "Сначала запустите " + service)
+    unit = UNIT_DIR / PROXY
+    for new in (unit, NGINX_SITE):
+        require(not os.path.lexists(new), f"Уже существует {new}.")
+    require(not run("systemctl", "show", PROXY, "-p", "FragmentPath", "--value", check=False),
+            "Служба прокси уже установлена.")
+    with socket.socket() as test:
+        test.bind(("127.0.0.1", 9187))
+    hub_env, panel_env, helper = CONF / "hub.env", CONF / "panel.env", LIB / "hub.py"
+    for path in (hub_env, panel_env, helper):
+        require(path.is_file() and not path.is_symlink() and path.stat().st_uid == 0
+                and not path.stat().st_mode & 0o077, f"Проверьте владельца и права {path}.")
+    base = f"WG_NETWORK={args.network}\nWG_PORT={args.port}\n"
+    require(hub_env.read_text() == base and panel_env.read_text() == base + f"WG_ENDPOINT={args.host}\n",
+            "Настройки отличаются от исходной активации. Проверьте host, --network и --port.")
+    net = ipaddress.IPv4Network(args.network)
+    slots = args.lan_slots
+    require(1 <= slots <= min(128, net.num_addresses - 3) and args.port + slots - 1 <= 65535,
+            "Проверьте размер пула и диапазон UDP.")
+    lan = ipaddress.IPv4Address(args.lan_ip)
+    require(lan not in net and any(lan in ipaddress.IPv4Network(block) for block in
+            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "Неверный LAN IP.")
+    for route in json.loads(run("ip", "-j", "-4", "route", "show", "table", "all")):
+        dst = route.get("dst", "default")
+        require(dst in ("default", "0.0.0.0/0") or lan not in ipaddress.IPv4Network(dst, strict=False),
+                "LAN IP пересекается с маршрутом VPS.")
+    for i in range(1, slots):
+        require(not Path(f"/sys/class/net/kwg-lan-{i}").exists(), "Занято имя интерфейса.")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("0.0.0.0", args.port + i))
+    for line in run("wg", "show", "wg-panel", "allowed-ips").splitlines():
+        _, addr = line.split()
+        require(addr == f"{net[2]}/32" or (args.move_peers and addr in
+                {f"{net[i+2]}/32" for i in range(slots)}),
+                "Проверьте число слотов. Для переноса действующих клиентов на другие порты нужен --move-peers.")
+    files = installed_files(app, {**APP_FILES, "hub.py": FILES["hub.py"]})
+    _, service = next(units({PROXY: files[PROXY]}, user, group, env, app, venv))
+    live = Path("/etc/letsencrypt/live") / cert
+    host = os.urandom(16).hex() + "." + domain
+    run("openssl", "x509", "-in", live / "fullchain.pem", "-checkend", "86400", "-noout")
+    require("does match certificate" in run("openssl", "x509", "-in", live / "fullchain.pem",
+            "-noout", "-checkhost", host), "Сертификат не покрывает поддомены приложений.")
+    require((live / "privkey.pem").is_file(), "Не найден ключ TLS.")
+    site = files["gateway.nginx"].replace("/etc/letsencrypt/live/apps.example.net", str(live))
+    site = site.replace("apps.example.net", domain)
+    run(*NGINX, "-t")
+    panel_ok(args.host)
+    print(f"Проверки пройдены. *.{domain}, LAN {lan}, UDP {args.port}–{args.port+slots-1}.", flush=True)
+    if args.check:
+        return
+    root = Path("/var/backups/keenetic-webpanel")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix="before-apps-", dir=root))
+    print("Копия конфигурации", backup, flush=True)
+    for path in (hub_env, panel_env, helper):
+        shutil.copy2(path, backup / path.name)
+    options = f"WG_LAN_SLOTS={slots}\nWG_LAN_IP={lan}\n".encode()
+    created = []
+    def stop():
+        run("systemctl", "stop", *TIMER_UNITS, PANEL)
+        run("systemctl", "stop", "keen-wg-refresh.service", "keen-wg-check.service",
+            "keen-wg-sync.socket", "keen-wg.service")
+
+    def start():
+        run("systemctl", "daemon-reload")
+        run("systemctl", "start", "keen-wg.service", "keen-wg-sync.socket")
+        run("systemctl", "start", "keen-wg-refresh.service")
+        run("systemctl", "start", PANEL, *TIMER_UNITS)
+        panel_ok(args.host)
+
+    try:
+        for path, contents in ((unit, service), (NGINX_SITE, site)):
+            with path.open("x") as stream:
+                created.append(path)
+                stream.write(contents)
+            path.chmod(0o644)
+        run(*NGINX, "-t")
+        stop()
+        atomic_env(helper, files["hub.py"].encode())
+        atomic_env(hub_env, hub_env.read_bytes() + options)
+        atomic_env(panel_env, panel_env.read_bytes() + options +
+                   f"WG_PANEL_HOST={args.host}\nWG_PROXY_DOMAIN={domain}\n".encode())
+        start()
+        run("systemctl", "start", "keen-wg-check.service", PROXY)
+        run(*NGINX, "-s", "reload")
+        for _ in range(12):
+            code = run("curl", "-q", "--noproxy", "*", "--resolve", f"{host}:443:127.0.0.1",
+                       "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "3",
+                       f"https://{host}/", check=False)
+            if code == "403":
+                break
+            time.sleep(.5)
+        else:
+            raise RuntimeError("Проверка HTTPS-прокси не прошла.")
+        panel_ok(args.host)
+        run("systemctl", "enable", PROXY)
+    except BaseException:
+        run("systemctl", "disable", "--now", PROXY, check=False)
+        for path in created:
+            path.unlink(missing_ok=True)
+        run(*NGINX, "-s", "reload", check=False)
+        stop()
+        for path in (hub_env, panel_env, helper):
+            atomic_env(path, (backup / path.name).read_bytes())
+        start()
+        raise
+    print("HTTPS-прокси включён. Проверьте DNS, разрешённые UDP-порты и вход из карточки роутера.")
+
+
 def activate(args):
     require(os.geteuid() == 0, "Запустите установку от root.")
     require(len(args.host) <= 253 and re.fullmatch(
@@ -266,6 +396,9 @@ def activate(args):
     ), "Укажите полное доменное имя панели.")
     require(shutil.which("systemd-creds"), "Нужен systemd-creds.")
     app, user, group, env, venv = layout(args.migrate_root)
+    if args.apps_domain is not None:
+        return activate_apps(args, app, user, group, env, venv)
+    require(not any((args.lan_slots, args.cert_name, args.move_peers)), "Укажите --apps-domain.")
     source = old_database(app, Path(env)) if args.migrate_root else None
     files = installed_files(app)
     services = list(units(files, user, group, env, app, venv))
@@ -349,6 +482,11 @@ if __name__ == "__main__":
     parser.add_argument("--migrate-root", action="store_true",
                         help="Move a legacy root panel and its local SQLite database to a dedicated account")
     parser.add_argument("--check", action="store_true", help="Only run preflight checks")
+    parser.add_argument("--apps-domain", help="Enable HTTPS applications on an already activated hub")
+    parser.add_argument("--cert-name", help="Wildcard certificate directory name under /etc/letsencrypt/live")
+    parser.add_argument("--lan-slots", type=int, default=0, help="Number of reserved UDP ports including the base port")
+    parser.add_argument("--lan-ip", default="192.168.1.1")
+    parser.add_argument("--move-peers", action="store_true", help="Acknowledge changes to existing peer endpoint ports")
     args = parser.parse_args()
     try:
         with open("/run/keen-wg-activate.lock", "a") as lock:
