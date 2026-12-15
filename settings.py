@@ -1,4 +1,10 @@
 import os
+
+WG_NETWORK = os.environ.get("WG_NETWORK", "10.77.0.0/24")
+WG_PORT = int(os.environ.get("WG_PORT", "51871"))
+WG_ENDPOINT = os.environ.get("WG_ENDPOINT", "")
+WG_PROXY_DOMAIN = os.environ.get("WG_PROXY_DOMAIN", "")
+WG_PANEL_HOST = os.environ.get("WG_PANEL_HOST", "")
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -70,3 +76,4 @@ CSRF_TRUSTED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+KEEN_WG_LOCK = str(DATABASES["default"]["NAME"]) + ".wg.lock"

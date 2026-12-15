@@ -1,0 +1,172 @@
+"""One authoritative peer list in SQLite. The kernel is a recoverable projection."""
+import base64
+import fcntl
+import json
+import os
+import socket
+from datetime import datetime, timezone as utc
+from ipaddress import IPv4Network, IPv4Address
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from django.conf import settings
+from django.db import DatabaseError, transaction
+from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
+
+from .models import DOMAIN_RE, Connection, ProxyGrant, WireGuardLease, WireGuardPeer
+from .secrets import encrypt_secret, decrypt_secret
+
+
+class HubError(Exception):
+    pass
+
+
+def network():
+    try:
+        net = IPv4Network(settings.WG_NETWORK)
+        if (20 <= net.prefixlen <= 29 and any(net.subnet_of(IPv4Network(r))
+                for r in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
+            return net
+    except ValueError:
+        pass
+    raise HubError("Проверьте подсеть WireGuard.")
+
+
+def endpoint():
+    host = settings.WG_ENDPOINT
+    if not DOMAIN_RE.fullmatch(host):
+        try:
+            if not IPv4Address(host).is_global:
+                raise ValueError()
+        except ValueError:
+            raise HubError("Укажите домен или публичный IPv4 сервера WireGuard.") from None
+    if not 1024 <= settings.WG_PORT <= 65535:
+        raise HubError("Неверный UDP-порт WireGuard.")
+    return f"{host}:{settings.WG_PORT}"
+
+
+def reconcile(peers):
+    payload = {"network": str(network()), "port": settings.WG_PORT,
+               "peers": {peer.public: peer.ip for peer in peers if peer.enabled}}
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(22)
+            sock.connect("/run/keen-wg-sync.sock")
+            sock.sendall(json.dumps(payload).encode() + b"\n")
+            with sock.makefile("rb") as stream:
+                result = json.loads(stream.readline(600000))
+        if (set(result["stats"]) != set(payload["peers"])
+                or len(base64.b64decode(result["public"], validate=True)) != 32):
+            raise ValueError()
+        return result
+    except (OSError, KeyError, TypeError, ValueError):
+        raise HubError("Не удалось синхронизировать WireGuard. Проверьте службу и параметры сети.") from None
+
+
+@sensitive_variables()
+def new_keys(peer):
+    raw = bytearray(os.urandom(32))
+    raw[0] &= 248
+    raw[31] = (raw[31] & 127) | 64
+    key = X25519PrivateKey.from_private_bytes(bytes(raw))
+    peer.public = base64.b64encode(key.public_key().public_bytes_raw()).decode()
+    peer.encrypted_key = encrypt_secret(base64.b64encode(raw).decode())
+    peer.handshake = None
+    peer.rx = peer.tx = 0
+
+
+def allocate(router):
+    net = network()
+    if WireGuardLease.objects.filter(router=router).exists():
+        return
+    used = set(WireGuardLease.objects.values_list("ip", flat=True))
+    for ip in net.hosts():
+        if ip != net[1] and str(ip) not in used:
+            WireGuardLease.objects.create(router=router, ip=str(ip))
+            return
+    raise HubError("Нет свободных адресов в подсети WireGuard.")
+
+
+def change(router, operation):
+    peer = WireGuardPeer.objects.filter(router=router).first()
+    if operation == "create" and not peer:
+        allocate(router)
+        peer = WireGuardPeer(router=router)
+        new_keys(peer)
+        peer.save()
+        return
+    if not peer or operation not in {"enable", "disable", "rotate", "delete"}:
+        raise HubError("Состояние клиента изменилось. Обновите страницу.")
+    if operation == "delete":
+        peer.delete()
+        return
+    if operation == "rotate":
+        new_keys(peer)
+    else:
+        peer.enabled = operation == "enable"
+    peer.save()
+    ProxyGrant.objects.filter(app__peer=peer).delete()
+    peer.apps.update(status="unknown", checked_at=None)
+    Connection.objects.filter(wg_peer=peer).update(
+        status="unknown", checked_at=None, diagnostic_message="", firmware_update_available=None)
+
+
+def inventory():
+    return list(WireGuardPeer.objects.select_related("router__wireguardlease"))
+
+
+def record(peers, result):
+    now = timezone.now()
+    for peer in peers:
+        peer.checked_at = now
+        peer.registered = peer.public in result["stats"]
+        if peer.registered:
+            stamp, peer.rx, peer.tx = result["stats"][peer.public]
+            if stamp:
+                peer.handshake = datetime.fromtimestamp(stamp, utc.utc)
+        else:
+            peer.handshake = None
+    WireGuardPeer.objects.bulk_update(peers, ["checked_at", "registered", "handshake", "rx", "tx"])
+
+
+def synchronize(router=None, operation=None):
+    endpoint()
+    # Serialize readers of the desired state with modifications and compensation
+    # across Gunicorn workers and the timer, including the SQLite commit itself.
+    path = str(settings.KEEN_WG_LOCK)
+    try:
+        with open(path, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            applied = False
+            try:
+                with transaction.atomic():
+                    if operation:
+                        change(router, operation)
+                    peers = inventory()
+                    applied = True
+                    result = reconcile(peers)
+                    record(peers, result)
+                return result["public"]
+            except Exception:
+                if operation and applied:
+                    try:
+                        reconcile(inventory())
+                    except HubError:
+                        raise HubError("Состояние сервера не подтверждено. Срочно проверьте службу и запустите wg_sync.") from None
+                raise
+    except (OSError, DatabaseError):
+        raise HubError("Не удалось сохранить состояние WireGuard. Повторите проверку.") from None
+
+
+@sensitive_variables()
+def client_config(peer, public):
+    return (
+        "[Interface]\n"
+        f"PrivateKey = {decrypt_secret(peer.encrypted_key)}\n"
+        f"Address = {peer.ip}/32\n\n"
+        "[Peer]\n"
+        f"PublicKey = {public}\n"
+        f"Endpoint = {endpoint()}\n"
+        f"AllowedIPs = {network()[1]}/32\n"
+        "PersistentKeepalive = 25\n"
+    )

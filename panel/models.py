@@ -40,6 +40,67 @@ class Router(models.Model):
         return self.name
 
 
+class WireGuardLease(models.Model):
+    # Never recycle an IP across routers. Requests already in flight may still
+    # carry credentials for a deleted router.
+    router = models.OneToOneField(Router, null=True, on_delete=models.SET_NULL)
+    ip = models.GenericIPAddressField(protocol="IPv4", unique=True)
+
+
+class WireGuardPeer(models.Model):
+    router = models.OneToOneField(Router, related_name="wg", on_delete=models.PROTECT)
+    public = models.CharField(max_length=44, unique=True)
+    encrypted_key = models.TextField()
+    enabled = models.BooleanField(default=True)
+    registered = models.BooleanField(default=False)
+    handshake = models.DateTimeField(null=True)
+    checked_at = models.DateTimeField(null=True)
+    rx = models.PositiveBigIntegerField(default=0)
+    tx = models.PositiveBigIntegerField(default=0)
+
+    @property
+    def ip(self):
+        return self.router.wireguardlease.ip
+
+    @property
+    def state(self):
+        if not self.enabled:
+            return "Отключён"
+        if not self.registered:
+            return "Нет на сервере"
+        now = timezone.now()
+        if not self.checked_at or (now - self.checked_at).total_seconds() > 180:
+            return "Нет свежих данных"
+        if not self.handshake:
+            return "Ожидает подключения"
+        if (now - self.handshake).total_seconds() > 180:
+            return "Офлайн"
+        return "Туннель доступен"
+
+
+class LocalApp(models.Model):
+    peer = models.ForeignKey(WireGuardPeer, related_name="apps", on_delete=models.CASCADE)
+    name = models.CharField("Название", max_length=100)
+    scheme = models.CharField("Протокол", max_length=5, choices=[("http", "HTTP"), ("https", "HTTPS")])
+    port = models.PositiveIntegerField("Порт")
+    status = models.CharField(max_length=10, default="unknown")
+    checked_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["peer", "scheme", "port"], name="unique_peer_service"),
+        ]
+
+
+class ProxyGrant(models.Model):
+    app = models.ForeignKey(LocalApp, on_delete=models.CASCADE)
+    session = models.ForeignKey("sessions.Session", on_delete=models.CASCADE)
+    host_id = models.UUIDField(unique=True)
+    digest = models.CharField(max_length=64)
+    expires = models.DateTimeField()
+    redeemed = models.BooleanField(default=False)
+
+
 class Connection(models.Model):
     class AuthMethod(models.TextChoices):
         DIGEST = "digest", "Пароль (Digest)"
@@ -56,6 +117,8 @@ class Connection(models.Model):
         OFFLINE = "offline", "Офлайн"
 
     router = models.ForeignKey(Router, related_name="connections", on_delete=models.CASCADE)
+    wg_peer = models.OneToOneField(WireGuardPeer, null=True, blank=True,
+                                     related_name="rci", on_delete=models.CASCADE)
     name = models.CharField("Название подключения", max_length=100)
     method = models.CharField("Способ", max_length=10, choices=Method.choices)
     endpoint = models.URLField("Адрес интерфейса Keenetic", max_length=300)
