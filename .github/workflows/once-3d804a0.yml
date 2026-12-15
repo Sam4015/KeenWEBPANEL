@@ -1,0 +1,72 @@
+name: One-time VPS update 3d804a0
+on:
+  push:
+    branches: [develop]
+    paths: ['.github/workflows/once-3d804a0.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keenwebpanel-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Sam4015/KeenWEBPANEL' &&
+      github.actor == 'Sam4015' &&
+      github.ref == 'refs/heads/develop' &&
+      github.event.before == '3d804a03d810e0d79c63db695cd752c3a3de9dcd' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      KEENETIC_SECRET_KEY: isolated-ci-only
+      KEENETIC_DATABASE: /tmp/keenetic-test.sqlite3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 3d804a03d810e0d79c63db695cd752c3a3de9dcd
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: |
+          test "$(git rev-parse HEAD)" = 3d804a03d810e0d79c63db695cd752c3a3de9dcd
+          bash -n scripts/update.sh
+          python -m pip install -r requirements.txt
+          python manage.py check
+          python manage.py migrate --noinput
+          python manage.py test
+  update:
+    needs: verify
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.before == '3d804a03d810e0d79c63db695cd752c3a3de9dcd' &&
+      github.actor == 'Sam4015'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Run existing restricted VPS updater for the approved revision
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          test -n "$DEPLOY_HOST" && test -n "$DEPLOY_USER"
+          test -n "$DEPLOY_KNOWN_HOSTS"
+          test -n "$DEPLOY_SSH_PRIVATE_KEY"
+          dir="$(mktemp -d)"
+          trap 'rm -f "$dir/key" "$dir/known_hosts"; rmdir "$dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$dir/key"
+          unset DEPLOY_SSH_PRIVATE_KEY
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$dir/known_hosts"
+          ssh -T -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            -- "$DEPLOY_USER@$DEPLOY_HOST" "deploy 3d804a03d810e0d79c63db695cd752c3a3de9dcd"
