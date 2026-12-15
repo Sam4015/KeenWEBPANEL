@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import importlib.util
 import os
 import sqlite3
+import socket
 import subprocess
 import tempfile
 import time
@@ -131,6 +132,66 @@ with socket.create_server(("192.168.1.1", 2222)) as server:
         run("ip", "route", "del", "default", "via", "192.0.2.2")
 
 
+def isolated_lan(hub, clients, net, key, public, peers):
+    """Hold concurrent connections to identical LAN IPs/ports behind one NAT."""
+    lan = "192.168.1.1"
+    os.environ.update(WG_LAN_SLOTS="2", WG_LAN_IP=lan)
+    request = dict(network=str(net), port=51871, peers=peers.copy(), slots=2, lan=lan)
+    devices = hub.layout(net, 51871, 2, lan)
+    run("ip", "route", "add", "default", "via", "192.0.2.2")
+    before = run("ip", "-4", "route", "show", "table", "all")
+    def refresh():
+        hub.verify_devices(devices, 51871, public)
+        return hub.isolated_sync(net, 51871, request, public, devices, lan)["stats"]
+
+    for _ in range(2):
+        hub.up(net, 51871, key, 2, lan)
+        refresh()
+        for i, enter in enumerate(clients):
+            run(*enter, "wg", "set", "wg-test", "peer", public, "remove")
+            run(*enter, "wg", "set", "wg-test", "peer", public, "allowed-ips", f"{net[1]}/32",
+                "endpoint", f"192.0.2.1:{51871 + i}", "persistent-keepalive", "25")
+        for attempt in range(50):
+            if all(row[0] for row in refresh().values()):
+                break
+            time.sleep(.2)
+        else:
+            raise RuntimeError("Isolated handshake timeout")
+        assert "via 192.0.2.2" in run("ip", "route", "get", lan)
+        with ExitStack() as stack:
+            connections = []
+            for i, ns in enumerate(clients):
+                run("ping", "-c", "1", "-W", "2", str(net[i + 2]))
+                listener = stack.enter_context(subprocess.Popen([*ns, "python3", "-I", "-u", "-c", """
+import socket, sys
+with socket.create_server(("192.168.1.1", 2222)) as server:
+    server.settimeout(10)
+    print("ready")
+    conn, peer = server.accept()
+    with conn:
+        assert peer[0] == "10.77.0.1"
+        assert conn.recv(1024).startswith(b"GET / ")
+        conn.sendall(f"HTTP/1.0 {sys.argv[1]} lab\\r\\n\\r\\n".encode())
+""", str(200 + i)], stdout=subprocess.PIPE, text=True))
+                assert listener.stdout.readline().strip() == "ready"
+                sock = stack.enter_context(socket.socket())
+                sock.settimeout(4)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, devices[i].encode() + b"\0")
+                sock.bind((str(net[1]), 0))
+                sock.connect((lan, 2222))
+                connections.append(sock)
+            assert all(all(row) for row in refresh().values())
+            for i in [1, 0]:
+                connections[i].sendall(b"GET / HTTP/1.0\r\n\r\n")
+                assert connections[i].recv(1024).startswith(f"HTTP/1.0 {200 + i}".encode())
+        request["peers"] = {}
+        assert refresh() == {}
+        request["peers"] = peers.copy()
+        hub.main("down")
+        assert run("ip", "-4", "route", "show", "table", "all") == before
+    print("Concurrent LAN via two WireGuard peers, restart and cleanup OK")
+
+
 def exercise(hub, cfg, clients):
     net = hub.network("10.77.0.0/24")
     with tempfile.TemporaryDirectory() as tmp:
@@ -193,10 +254,12 @@ def exercise(hub, cfg, clients):
         hub.up(net, 51871, key)
         assert hub.STATE.read_text() == public
         assert set(refresh()) == set(request["peers"])
+        original = request["peers"].copy()
         request["peers"].clear()
         assert refresh() == {}
         assert not run("wg", "show", "wg-panel", "peers")
         hub.main("down")
+        isolated_lan(hub, clients, net, key, public, original)
 
 
 if __name__ == "__main__":

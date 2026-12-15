@@ -55,25 +55,53 @@ def preflight(net, port):
             probe.bind((addr, port))
 
 
-def up(net, port, key):
+def layout(net, port, slots, lan):
+    """One stable device per lease in LAN mode. No LAN routes on the host."""
+    if not 0 <= slots <= min(128, net.num_addresses - 3) or port + slots - 1 > 65535:
+        raise ValueError("Invalid LAN capacity")
+    if slots:
+        ip = IPv4Address(lan)
+        if ip in net or not any(ip in IPv4Network(block) for block in
+                                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            raise ValueError("Invalid LAN IP")
+    return [DEVICE] + [f"kwg-lan-{i}" for i in range(1, slots)]
+
+
+def up(net, port, key, slots=0, lan=""):
+    devices = layout(net, port, slots, lan)
     preflight(net, port)
-    # nft create (not add) refuses to take over a pre-existing table.
-    run("nft", "-f", "-", data=RULES)
+    if slots:
+        for route in json.loads(run("ip", "-j", "-4", "route", "show", "table", "all")):
+            dst = route.get("dst", "default")
+            if dst not in ("default", "0.0.0.0/0") and IPv4Address(lan) in IPv4Network(dst, strict=False):
+                raise ValueError("LAN IP overlaps an existing route")
+    # The rules cover exactly the devices we create and precede the first peer.
+    names = "{ " + ", ".join(f'"{dev}"' for dev in devices) + " }"
+    run("nft", "-f", "-", data=RULES.replace(f'"{DEVICE}"', names))
+    created = []
     try:
-        run("ip", "link", "add", DEVICE, "type", "wireguard")
-        try:
-            # Keep credential paths private to the helper. wg only reads a pipe.
-            run("wg", "set", DEVICE, "listen-port", str(port), "private-key", "/dev/stdin",
-                data=key.read_text())
-            run("ip", "address", "add", f"{net[1]}/{net.prefixlen}", "dev", DEVICE)
-            run("ip", "link", "set", DEVICE, "mtu", "1380", "up")
-            public = run("wg", "show", DEVICE, "public-key")
-            decode_key(public)
-            STATE.write_text(public)
-        except Exception:
-            run("ip", "link", "del", DEVICE)
-            raise
+        private = key.read_text()
+        for index, dev in enumerate(devices):
+            run("ip", "link", "add", dev, "type", "wireguard")
+            created.append(dev)
+            run("wg", "set", dev, "listen-port", str(port + index), "private-key", "/dev/stdin",
+                data=private)
+            if not index:
+                run("ip", "address", "add", f"{net[1]}/{net.prefixlen}", "dev", dev)
+            if slots:
+                # The return source has no global route on the VPS. Set loose
+                # reverse path filtering only on these new WG interfaces.
+                Path(f"/proc/sys/net/ipv4/conf/{dev}/rp_filter").write_text("2")
+            run("ip", "link", "set", dev, "mtu", "1380", "up")
+            if index:
+                run("ip", "route", "add", f"{net[2 + index]}/32", "dev", dev, "src", str(net[1]))
+        public = run("wg", "show", DEVICE, "public-key")
+        decode_key(public)
+        STATE.with_name("layout").write_text(json.dumps([str(net), port, slots, lan]))
+        STATE.write_text(public)
     except Exception:
+        for dev in reversed(created):
+            run("ip", "link", "del", dev)
         run("nft", "delete", "table", "inet", TABLE)
         raise
 
@@ -148,6 +176,73 @@ def sync(net, port, request, public):
         raise
 
 
+def rows(devices, field):
+    # Batch reads keep refresh time independent of the number of empty slots.
+    for line in run("wg", "show", "all", field).splitlines():
+        device, *fields = line.replace(",", " ").split()
+        if device in devices:
+            yield device, fields
+
+
+def verify_devices(devices, port, public):
+    for field, expected in (("public-key", {d: public for d in devices}),
+                            ("listen-port", {d: str(port + i) for i, d in enumerate(devices)})):
+        if {d: value for d, (value,) in rows(devices, field)} != expected:
+            raise RuntimeError("Interface ownership mismatch")
+
+
+def isolated_sync(net, port, request, public, devices, lan):
+    if (set(request) != {"network", "port", "peers", "slots", "lan"}
+            or request["network"] != str(net) or request["port"] != port
+            or request["slots"] != len(devices) or request["lan"] != lan):
+        raise ValueError("LAN configuration mismatch")
+    run("nft", "list", "table", "inet", TABLE)
+    ips = {str(net[i + 2]): dev for i, dev in enumerate(devices)}
+    desired = {ips[ip]: key for key, ip in config(net, public, request["peers"]).items()}
+
+    def read():
+        result = {}
+        for dev, (key, *nets) in rows(devices, "allowed-ips"):
+            decode_key(key)
+            if (dev in result or key in result.values() or key == public
+                    or set(nets) != {f"{net[devices.index(dev) + 2]}/32", f"{lan}/32"}):
+                raise RuntimeError("Unexpected peer or address")
+            result[dev] = key
+        return result
+
+    def apply(dev, before, after):
+        args = []
+        if before:
+            args.extend(("peer", before, "remove"))
+        if after:
+            vpn = net[devices.index(dev) + 2]
+            args.extend(("peer", after, "allowed-ips", f"{vpn}/32,{lan}/32"))
+        run("wg", "set", dev, *args)
+
+    old = read()
+    changed = []
+    try:
+        for dev in devices:
+            if old.get(dev) != desired.get(dev):
+                changed.append(dev)
+                apply(dev, old.get(dev), desired.get(dev))
+        if changed and read() != desired:
+            raise RuntimeError("Peer update failed")
+        stats = {key: [int(stamp)] for dev, (key, stamp) in rows(devices, "latest-handshakes")
+                 if desired.get(dev) == key}
+        for dev, (key, rx, tx) in rows(devices, "transfer"):
+            if desired.get(dev) != key:
+                raise RuntimeError()
+            stats[key].extend((int(rx), int(tx)))
+        if set(stats) != set(desired.values()) or any(len(row) != 3 for row in stats.values()):
+            raise RuntimeError("Incomplete statistics")
+        return {"public": public, "stats": stats}
+    except Exception:
+        for dev in reversed(changed):
+            apply(dev, desired.get(dev), old.get(dev))
+        raise
+
+
 def main(action):
     net, port = network(os.environ["WG_NETWORK"]), int(os.environ["WG_PORT"])
     request = None
@@ -156,16 +251,28 @@ def main(action):
     with STATE.with_name("lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == "up":
-            return up(net, port, Path(os.environ["CREDENTIALS_DIRECTORY"]) / "hub.key")
+            return up(net, port, Path(os.environ["CREDENTIALS_DIRECTORY"]) / "hub.key",
+                      int(os.environ.get("WG_LAN_SLOTS", 0)), os.environ.get("WG_LAN_IP", "192.168.1.1"))
         public = STATE.read_text()
-        if run("wg", "show", DEVICE, "public-key") != public:
-            raise RuntimeError("Interface ownership mismatch")
+        # Stop according to the active layout even if the env has since changed.
+        manifest = STATE.with_name("layout")
+        active_net, active_port, slots, lan = json.loads(manifest.read_text())
+        devices = layout(network(active_net), active_port, slots, lan)
+        verify_devices(devices, active_port, public)
         if action == "down":
-            run("ip", "link", "del", DEVICE)
+            for dev in reversed(devices):
+                run("ip", "link", "del", dev)
             run("nft", "delete", "table", "inet", TABLE)
             STATE.unlink()
+            manifest.unlink()
         elif action == "sync":
-            print(json.dumps(sync(net, port, request, public)))
+            if (active_net != str(net) or active_port != port
+                    or slots != int(os.environ.get("WG_LAN_SLOTS", 0))
+                    or (slots and lan != os.environ.get("WG_LAN_IP", "192.168.1.1"))):
+                raise ValueError("Restart hub after a configuration change")
+            result = (isolated_sync(net, port, request, public, devices, lan) if slots
+                      else sync(net, port, request, public))
+            print(json.dumps(result))
 
 
 if __name__ == "__main__":
