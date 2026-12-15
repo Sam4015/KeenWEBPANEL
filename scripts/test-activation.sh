@@ -111,6 +111,9 @@ test -f /var/backups/keenetic-webpanel/before-apps-*/hub.env
 systemctl is-active --quiet keenetic-panel
 "${net[@]}" wg show wg-panel listen-port | grep -Fx 51871
 unlink /run/keen-fail
+# Multiple intentional failures, rollbacks and immediate retries in the same
+# ten-second systemd start interval are specific to this disposable lab.
+systemctl reset-failed keen-wg.service keen-wg-refresh.service keenetic-panel.service
 "${apps[@]}"
 "${net[@]}" wg show kwg-lan-1 listen-port | grep -Fx 51872
 systemctl is-active --quiet keen-wg-proxy
