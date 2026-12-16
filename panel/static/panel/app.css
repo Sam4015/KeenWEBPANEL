@@ -474,3 +474,7 @@ body{background:var(--bg);color:var(--text);font-family:inherit}
 .client-panel-entry .wg-login { width: 100%; }
 .client-panel-entry .wg-login button { background: none; border: 0; padding: 5px 0; }
 .wg-login svg { vertical-align: middle; flex-shrink: 0; }
+.wg-card small[hidden] { display: none; }
+.wg-card [data-app-health] { line-height: 1.45; }
+.wg-card [data-check-time] { color: var(--muted); }
+.wg-card [data-check-message] { max-width: 56ch; }

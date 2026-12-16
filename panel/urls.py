@@ -477,6 +477,8 @@ def connection_check(request, pk, connection_pk):
     connection = get_object_or_404(
         Connection, router__owner=request.user, router_id=pk, pk=connection_pk,
     )
+    if connection.wg_peer_id and connection.wg_peer.router_id == pk:
+        wg_views.enqueue_checks(connection.wg_peer_id)
     try:
         # Manual check bypasses the scheduled interval and refreshes the current
         # version, model, uptime, system data and network interfaces from RCI.
@@ -689,6 +691,8 @@ def settings_view(request):
 
 urlpatterns = [
     path("routers/<int:pk>/wg/rci/", must_rotate(wg_views.rci), name="wg_rci"),
+    path("routers/<int:pk>/wg/apps/status/", must_rotate(wg_views.app_statuses), name="wg_app_statuses"),
+    path("panels/apps/status/", must_rotate(wg_views.app_statuses), name="all_app_statuses"),
     path("routers/<int:pk>/wg/apps/add/", must_rotate(wg_views.app_edit), name="wg_app_add"),
     path("routers/<int:pk>/wg/apps/<int:app_pk>/", must_rotate(wg_views.app_edit), name="wg_app_edit"),
     path("routers/<int:pk>/wg/apps/<int:app_pk>/<str:operation>/", must_rotate(wg_views.app_action), name="wg_app_action"),

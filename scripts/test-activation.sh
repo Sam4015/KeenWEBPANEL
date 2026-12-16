@@ -208,6 +208,14 @@ get=("${net[@]}" curl -q --noproxy '*' --resolve "$host:443:127.0.0.1" --max-tim
 "${get[@]}" -c "$lab/cookies" -H 'Origin: https://lab.example.net' --data-binary "@$data/body" "https://$host/.keen-entry" >/dev/null
 "${get[@]}" -b "$lab/cookies" "https://$host/" | grep -Fx 'authenticated on isolated router'
 if grep -q 'lab-cookie' "$lab/cookies"; then exit 1; fi
+# Verify the scheduled checker can also reach the LAN service on the second tunnel.
+systemctl start keen-wg-check.service
+runuser -u keenetic-webpanel -- python3 -I - "$data/data.sqlite3" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as db:
+    row = db.execute("SELECT status, checked_at, check_message FROM panel_localapp WHERE port=2222").fetchone()
+    assert row and row[0] == "online" and row[1] and not row[2], row
+PY
 kill "$listener"
 trap - EXIT
 "${net[@]}" "$lab/usr/sbin/nginx" -c "$lab/nginx.conf" -s quit

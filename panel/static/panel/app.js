@@ -173,3 +173,53 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
   }));
 });
 
+
+document.querySelectorAll("[data-app-status-url]").forEach(card => {
+  const rows = new Map(Array.from(card.querySelectorAll("[data-app-health]"), row => [row.dataset.appHealth, row]));
+  if (!rows.size) return;
+  let timer, loading = false, quick = 5;
+  const notice = card.querySelector("[data-health-notice]");
+  function write(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (loading || document.hidden) return;
+    loading = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    let waiting = false;
+    try {
+      const response = await fetch(card.dataset.appStatusUrl, {
+        credentials: "same-origin", mode: "same-origin", cache: "no-store",
+        redirect: "error", signal: controller.signal
+      });
+      if (!response.ok) throw new Error();
+      const {apps} = await response.json();
+      for (const app of apps) {
+        const row = rows.get(String(app.id));
+        if (!row) continue;
+        row.querySelector(".status-led").className = "status-led " + app.status;
+        write(row.querySelector("[data-label-text]"), app.label);
+        write(row.querySelector("[data-check-time]"), app.checked ? " · Проверено " + app.checked : "");
+        const reason = row.querySelector("[data-check-message]");
+        write(reason, app.message);
+        reason.hidden = !app.message;
+        if (app.status === "unknown") waiting = true;
+      }
+      notice.hidden = true;
+    } catch {
+      notice.hidden = false;
+    } finally {
+      clearTimeout(timeout);
+      loading = false;
+      if (!waiting) quick = 5;
+      const fast = waiting && quick > 0;
+      if (fast) quick--;
+      if (!document.hidden) timer = setTimeout(refresh, fast ? 2000 : 15000);
+    }
+  }
+  document.addEventListener("visibilitychange", refresh);
+  window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
+  timer = setTimeout(refresh, 1500);
+});

@@ -1,4 +1,4 @@
-<section class="connection-card wg-card">
+<section class="connection-card wg-card"{% if peer %} data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
   <div class="section-title"><h2>WireGuard</h2>
     {% if peer %}<strong>{{ peer.state }}</strong>{% endif %}
   </div>
@@ -26,13 +26,12 @@
       <form method="post" action="{% url 'wg_action' router.pk 'delete' %}" onsubmit="return confirm('Отозвать ключ и удалить настройки RCI и приложений WireGuard?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить WireGuard</button></form>
     </div>
     <div class="section-title"><h3>Локальные веб-приложения</h3><a class="client-manage" href="{% url 'wg_app_add' router.pk %}">＋ Добавить</a></div>
+    <small data-health-notice hidden>Не удалось обновить статусы. Показаны последние данные.</small>
     {% for app in peer.apps.all %}
       <div class="wg-app">
         <div><strong>{{ app.name }}</strong> · {{ app.scheme }}://{{ app.lan_ip|default:peer.ip }}:{{ app.port }}
           {% if app.login_mode != "manual" %}<small>Автовход · {{ app.get_login_mode_display }}</small>{% endif %}
-          <small><span class="status-led {{ app.status }}"></span>
-            {% if app.status == "online" %}Доступно{% elif app.status == "offline" %}Недоступно{% else %}Нет данных{% endif %}
-            {{ app.checked_at|date:"d.m.Y H:i" }}</small>
+          {% include "panel/wg_status.html" %}
         </div>
         <div class="wg-actions">
           {% include "panel/wg_login.html" %}

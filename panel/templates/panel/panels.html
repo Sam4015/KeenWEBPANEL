@@ -2,12 +2,14 @@
 {% block title %}Панели{% endblock %}
 {% block content %}<section class="page-head"><div><div class="eyebrow">ССЫЛКИ И ДОСТУП</div><h1>Панели</h1><p class="muted">Веб-приложения роутеров и домены панелей.</p></div><a class="primary button-link" href="{% url 'panels_edit' %}">Редактировать домены</a></section>
 {% if apps %}
-<section class="connection-card wg-card">
+<section class="connection-card wg-card" data-app-status-url="{% url 'all_app_statuses' %}">
   <h2>Приложения через WireGuard</h2>
+  <small data-health-notice hidden>Не удалось обновить статусы. Показаны последние данные.</small>
   {% for app in apps %}
   <div class="wg-app">
     <div><strong>{{ app.name }}</strong> · {{ app.port }}
       <small><a class="client-manage" href="{% url 'router' app.peer.router_id %}">{{ app.peer.router.name }}</a> · {{ app.get_login_mode_display }}</small>
+      {% include "panel/wg_status.html" %}
     </div>
     {% include "panel/wg_login.html" %}
   </div>

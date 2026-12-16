@@ -97,7 +97,7 @@ class FirewallTests(TestCase):
         self.assertFalse(self.server.destinations)
         self.toggle()
         with patch("panel.management.commands.wg_check.refresh_connection"), patch(
-                "panel.management.commands.wg_check.check_apps", return_value=[True, True]):
+                "panel.management.commands.wg_check.refresh_apps"):
             call_command("wg_check")
         permit = self.peer.permits.get()
         self.assertTrue(permit.fingerprint)

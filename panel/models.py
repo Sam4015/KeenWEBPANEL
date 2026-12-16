@@ -116,6 +116,8 @@ class LocalApp(models.Model):
     port = models.PositiveIntegerField("Порт")
     status = models.CharField(max_length=10, default="unknown")
     checked_at = models.DateTimeField(null=True)
+    check_started_at = models.DateTimeField(null=True, editable=False)
+    check_message = models.CharField(max_length=180, blank=True, editable=False)
 
     class Meta:
         constraints = [

@@ -10,17 +10,18 @@ from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.db import IntegrityError, transaction
-from django.http import HttpResponse, HttpResponseBadRequest
+from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending
+from .wg_health import enqueue_checks, status_data
 from .wg_transport import target
 from .wireguard import HubError, client_config, network, slot, synchronize
 
@@ -295,12 +296,25 @@ def app_edit(request, pk, app_pk=None):
                 if app_pk:
                     ProxyGrant.objects.filter(app=app).delete()
                 app.status, app.checked_at = "unknown", None
+                app.check_started_at, app.check_message = None, ""
                 form.save()
                 pending(peer)
+                transaction.on_commit(lambda: enqueue_checks(peer.pk, app.pk))
             return redirect("router", pk=pk)
         except IntegrityError:
             form.add_error("port", "Такой адрес уже зарегистрирован.")
     return render(request, "panel/form.html", {"title": f"Веб-приложение · {peer.ip}", "form": form})
+
+
+@require_GET
+@never_cache
+def app_statuses(request, pk=None):
+    apps = LocalApp.objects.filter(peer__router__owner=request.user)
+    if pk is not None:
+        router = get_object_or_404(Router, owner=request.user, pk=pk)
+        apps = apps.filter(peer__router=router)
+    fields = ("id", "status", "checked_at", "check_message", "check_started_at")
+    return JsonResponse({"apps": [status_data(app) for app in apps.only(*fields)]})
 
 
 @require_POST

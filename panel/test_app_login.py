@@ -20,6 +20,7 @@ PASSWORD = "private+&= password Ф"
 @override_settings(**CONFIG)
 class AppLoginTests(TransactionTestCase):
     def setUp(self):
+        self.enterContext(patch("panel.wg_views.enqueue_checks"))
         self.owner = User.objects.create_user(username="owner")
         self.client.force_login(self.owner)
         self.router = Router.objects.create(owner=self.owner, name="router")

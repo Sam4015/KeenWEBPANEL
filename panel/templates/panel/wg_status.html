@@ -1,0 +1,9 @@
+{% load wg_apps %}
+{% status_data app as health %}
+<div data-app-health="{{ app.pk }}" role="status" aria-live="polite">
+  <small><span class="status-led {{ health.status }}" aria-hidden="true"></span>
+    <span data-label-text>{{ health.label }}</span>
+    <span data-check-time>{% if health.checked %} · Проверено {{ health.checked }}{% endif %}</span>
+  </small>
+  <small data-check-message{% if not health.message %} hidden{% endif %}>{{ health.message }}</small>
+</div>

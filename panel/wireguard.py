@@ -136,7 +136,7 @@ def change(router, operation):
         peer.enabled = operation == "enable"
     peer.save()
     ProxyGrant.objects.filter(app__peer=peer).delete()
-    peer.apps.update(status="unknown", checked_at=None)
+    peer.apps.update(status="unknown", checked_at=None, check_started_at=None, check_message="")
     Connection.objects.filter(wg_peer=peer).update(
         status="unknown", checked_at=None, diagnostic_message="", firmware_update_available=None)
 

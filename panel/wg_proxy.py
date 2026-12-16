@@ -1,5 +1,7 @@
 """Dedicated HTTPS vhosts behind a loopback-only TLS terminator, never Django paths."""
 import asyncio
+import errno
+import ssl
 import hashlib
 import json
 import re
@@ -22,6 +24,7 @@ from .secrets import encrypt_secret
 from .wg_auth import (SESSION_MODES, LoginError, Mode, credentials, login, session_cookies,
                       update_cookies, upstream_headers)
 from .wg_transport import device_socket, target
+from .wireguard import HubError
 from .wg_views import proxy_enabled
 
 AUTH = "__Host-keen"
@@ -108,14 +111,50 @@ def client(peer_ip):
                          timeout=ClientTimeout(total=60, sock_connect=6), trust_env=False)
 
 
+@dataclass(frozen=True)
+class ProbeResult:
+    online: bool
+    message: str = ""
+
+    def __bool__(self):
+        return self.online
+
+
 async def probe(app):
+    """Check reachability without sending credentials or following redirects."""
+    if not app.peer.enabled:
+        return ProbeResult(False, "WireGuard отключён.")
+    if not app.peer.registered:
+        return ProbeResult(False, "Подключение не зарегистрировано на хабе.")
     try:
         url = target(app.peer, app.scheme, app.port, app.lan_ip)
+    except (OSError, ValueError, HubError):
+        return ProbeResult(False, "Проверьте адрес приложения, порт и настройки хаба.")
+    try:
         async with client(app.peer.ip) as upstream:
             async with upstream.get(url, allow_redirects=False, timeout=6) as result:
-                return result.status < 500
-    except (OSError, ClientError, asyncio.TimeoutError):
-        return False
+                code = result.status
+                if code == 401:
+                    return ProbeResult(True, "HTTP 401 · Требуется авторизация.")
+                if code == 403:
+                    return ProbeResult(True, "HTTP 403 · Доступ без авторизации ограничен.")
+                if code >= 400:
+                    return ProbeResult(False, f"Приложение вернуло HTTP {code}.")
+                return ProbeResult(True)
+    except asyncio.TimeoutError:
+        return ProbeResult(False, "Нет ответа за 6 секунд. Проверьте туннель и правила доступа.")
+    except ssl.SSLCertVerificationError:
+        return ProbeResult(False, "Не удалось проверить сертификат HTTPS для этого IP.")
+    except ssl.SSLError:
+        return ProbeResult(False, "Ошибка TLS. Проверьте протокол и порт.")
+    except OSError as exc:
+        if exc.errno == errno.ECONNREFUSED:
+            return ProbeResult(False, "Соединение отклонено. Проверьте порт приложения.")
+        if exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENODEV, errno.EADDRNOTAVAIL):
+            return ProbeResult(False, "Адрес недоступен через WireGuard. Проверьте маршрут.")
+        return ProbeResult(False, "Ошибка соединения через WireGuard.")
+    except ClientError:
+        return ProbeResult(False, "Не удалось получить ответ HTTP. Проверьте протокол и порт.")
 
 
 def safe_location(route, path, value):
