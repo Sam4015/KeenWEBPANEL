@@ -193,6 +193,30 @@ for path in "$TMP_DIR/source/manage.py" "$TMP_DIR/source/requirements.txt" "$TMP
     }
 done
 
+# Single-use opt-in extension of an already upgraded installation.
+if [[ "$SOURCE_REF" != main ]]; then
+    cd "$TMP_DIR/source"
+    test -f "$APP_DIR/panel/migrations/0015_managed_permits.py"
+    cmp panel/wg_proxy.py "$APP_DIR/panel/wg_proxy.py"
+    cmp panel/wg_views.py "$APP_DIR/panel/wg_views.py"
+    cmp deploy/wireguard/hub.py "$APP_DIR/deploy/wireguard/hub.py"
+    systemctl is-active --quiet keenetic-panel.service
+    systemctl is-active --quiet keen-wg.service
+    nginx -t
+    /usr/bin/python3 -I scripts/duckdns_apps.py install
+    if [[ -f /etc/keen-wg/duckdns.token ]]; then
+        server="$(wg show wg-panel public-key)"
+        peers="$(wg show wg-panel peers)"
+        /usr/bin/python3 -I /usr/local/lib/keen-wg/duckdns_apps.py activate --slots 8
+        test "$server" = "$(wg show wg-panel public-key)"
+        test "$peers" = "$(wg show wg-panel peers)"
+        echo "Hub key and first peer set unchanged."
+    else
+        echo "Pending local DuckDNS credential. No hub or DNS changes."
+    fi
+    exit 0
+fi
+
 stop_panel_units
 UNITS_STOPPED=1
 
