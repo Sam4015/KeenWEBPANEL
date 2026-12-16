@@ -101,6 +101,8 @@ class ManagedPermit(models.Model):
 class LocalApp(models.Model):
     class LoginMode(models.TextChoices):
         MANUAL = "manual", "Без автовхода"
+        ROUTER = "router", "Keenetic · вход на роутере"
+        ROUTER_AUTO = "router_auto", "Keenetic · автовход"
         BASIC = "basic", "HTTP Basic"
         AWG = "awg", "AWG Manager · Keenetic"
         AWG_ENTWARE = "awg_entware", "AWG Manager · Entware"
@@ -118,6 +120,20 @@ class LocalApp(models.Model):
     checked_at = models.DateTimeField(null=True)
     check_started_at = models.DateTimeField(null=True, editable=False)
     check_message = models.CharField(max_length=180, blank=True, editable=False)
+
+    @property
+    def icon_kind_order(self):
+        return (self.icon_kind != "keenetic", self.name.casefold(), self.port)
+
+    @property
+    def icon_kind(self):
+        if self.login_mode in ("router", "router_auto"):
+            return "keenetic"
+        if self.login_mode in ("awg", "awg_entware") or self.name.casefold() in ("awg manager", "awgm"):
+            return "awg"
+        if self.login_mode == "hydra" or self.name.casefold() in ("hydraroute", "hydraroute neo"):
+            return "hydra"
+        return "custom"
 
     class Meta:
         constraints = [

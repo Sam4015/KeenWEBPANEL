@@ -1,0 +1,30 @@
+<section class="connection-card wg-card app-launcher" data-app-status-url="{% url 'wg_app_statuses' router.pk %}">
+  <div class="app-bar"><h2>Веб-приложения</h2><a href="{% url 'wg_app_add' router.pk %}"><span aria-hidden="true">＋</span> Добавить</a></div>
+  <small data-health-notice hidden>Не удалось обновить статусы. Показаны последние данные.</small>
+  {% for app in peer.apps.all|dictsort:"icon_kind_order" %}
+    <div class="wg-app app-item">
+      {% include "panel/app_icon.html" with kind=app.icon_kind %}
+      <div class="app-info"><strong>{{ app.name }}</strong>
+        {% include "panel/wg_status.html" with compact_time=True %}
+      </div>
+      {% include "panel/wg_login.html" with shortcut=True %}
+      <details class="app-options">
+        <summary aria-label="Настройки {{ app.name }}"><svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="3" cy="10" r="1.8"/><circle cx="10" cy="10" r="1.8"/><circle cx="17" cy="10" r="1.8"/></svg></summary>
+        <div>
+          <small>{{ app.scheme }}://{{ app.lan_ip|default:peer.ip }}:{{ app.port }} · {{ app.get_login_mode_display }}</small>
+          <small data-full-time>{% if app.checked_at %}Проверено {{ app.checked_at|date:"d.m.Y H:i:s" }}{% endif %}</small>
+          <div class="wg-actions">
+            <a class="client-manage" href="{% url 'wg_app_edit' router.pk app.pk %}">Изменить</a>
+            <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return confirm('Удалить приложение и закрыть доступ?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить</button></form>
+          </div>
+        </div>
+      </details>
+    </div>
+  {% empty %}
+    <div class="app-empty">
+      {% include "panel/app_icon.html" with kind="keenetic" %}
+      <div><strong>Веб-интерфейс роутера</strong><small>Открывайте настройки Keenetic прямо из этой карточки.</small></div>
+      <a class="primary button-link" href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить Keenetic</a>
+    </div>
+  {% endfor %}
+</section>

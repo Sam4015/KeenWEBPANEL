@@ -46,7 +46,7 @@ def refresh_apps(peer_id=None, app_id=None):
     if not query.update(check_started_at=stamp):
         return
     apps = list(query.filter(check_started_at=stamp).select_related(
-        "peer__router__wireguardlease").defer("encrypted_credentials", "peer__encrypted_key"))
+        "peer__router__wireguardlease", "peer__rci").defer("encrypted_credentials", "peer__encrypted_key"))
     for app, (result, checked) in zip(apps, asyncio.run(check_apps(apps))):
         LocalApp.objects.filter(pk=app.pk, check_started_at=stamp).update(
             status="online" if result.online else "offline", check_message=result.message,

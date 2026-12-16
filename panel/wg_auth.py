@@ -1,16 +1,18 @@
 """Login protocols for registered local web apps. No redirects or discovery."""
+import hashlib
 import json
 from http.cookies import SimpleCookie
 
 from aiohttp import BasicAuth
 from cryptography.fernet import InvalidToken
 from django.views.decorators.debug import sensitive_variables
+from yarl import URL
 
 from .models import LocalApp
 from .secrets import decrypt_secret, encrypt_secret
 
 Mode = LocalApp.LoginMode
-SESSION_MODES = {Mode.AWG, Mode.AWG_ENTWARE, Mode.HYDRA}
+SESSION_MODES = {Mode.AWG, Mode.AWG_ENTWARE, Mode.HYDRA, Mode.ROUTER_AUTO}
 
 
 class LoginError(Exception):
@@ -30,6 +32,11 @@ def seal_credentials(app, login, password):
 @sensitive_variables()
 def credentials(app):
     try:
+        if app.login_mode == Mode.ROUTER_AUTO:
+            from .wg_transport import app_target
+            app_target(app)
+            rci = app.peer.rci
+            return rci.username, decrypt_secret(rci.password.removeprefix("fernet$"))
         scope, login, password = json.loads(decrypt_secret(app.encrypted_credentials))
         if scope == binding(app) and login and password:
             return login, password
@@ -84,7 +91,64 @@ def upstream_headers(mode, auth, headers):
 
 
 @sensitive_variables()
+def keenetic_response(username, password, realm, challenge):
+    digest = hashlib.md5(f"{username}:{realm}:{password}".encode(), usedforsecurity=False).hexdigest()
+    return hashlib.sha256(f"{challenge}{digest}".encode()).hexdigest()
+
+
+async def login_data(result):
+    body = bytearray()
+    async for part in result.content.iter_chunked(4096):
+        body.extend(part)
+        if len(body) > 16384:
+            raise LoginError()
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise LoginError() from None
+
+
+@sensitive_variables()
+async def router_login(client, route, response):
+    username, password = route.auth
+    origin = route.upstream
+    values = {}
+    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+    options = dict(allow_redirects=False, timeout=12, headers=headers)
+    async with client.get(origin + "/auth", **options) as challenge:
+        realm = challenge.headers.get("X-NDM-Realm")
+        nonce = challenge.headers.get("X-NDM-Challenge")
+        if challenge.status != 401 or not realm or not nonce:
+            raise LoginError()
+        update_cookies(challenge, values, response, route.mode)
+    headers.update(Origin=str(URL(origin).origin()), Referer=origin + "/")
+    upstream_headers(route.mode, values, headers)
+    payload = {"login": username, "password": keenetic_response(username, password, realm, nonce)}
+    async with client.post(origin + "/auth", json=payload, **options) as result:
+        if result.status != 200:
+            raise LoginError()
+        update_cookies(result, values, response, route.mode)
+    if not values:
+        raise LoginError()
+    # A 200 from /auth alone does not guarantee an authenticated session.
+    headers.pop("Cookie", None)
+    upstream_headers(route.mode, values, headers)
+    async with client.get(origin + "/rci/show/version", **options) as version:
+        if version.status != 200:
+            raise LoginError()
+        data = await login_data(version)
+        if not isinstance(data, dict) or not (data.get("title") or data.get("release")):
+            raise LoginError()
+        update_cookies(version, values, response, route.mode)
+        if not values:
+            raise LoginError()
+    return values
+
+
+@sensitive_variables()
 async def login(client, route, response):
+    if route.mode == Mode.ROUTER_AUTO:
+        return await router_login(client, route, response)
     username, password = route.auth
     fields = {"login": username, "password": password}
     if route.mode == Mode.HYDRA:
@@ -100,15 +164,7 @@ async def login(client, route, response):
                            timeout=12, **payload) as result:
         if result.status != 200:
             raise LoginError()
-        body = bytearray()
-        async for part in result.content.iter_chunked(4096):
-            body.extend(part)
-            if len(body) > 16384:
-                raise LoginError()
-        try:
-            data = json.loads(body)
-        except (ValueError, RecursionError):
-            raise LoginError() from None
+        data = await login_data(result)
         if not isinstance(data, dict) or data.get("success") is not True:
             raise LoginError()
         values = {}

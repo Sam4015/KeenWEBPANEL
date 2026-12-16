@@ -1,6 +1,7 @@
 """Dedicated HTTPS vhosts behind a loopback-only TLS terminator, never Django paths."""
 import asyncio
 import errno
+import socket
 import ssl
 import hashlib
 import json
@@ -12,6 +13,7 @@ from http.cookies import SimpleCookie, CookieError
 from urllib.parse import urljoin, urlsplit
 
 from aiohttp import TraceConfig, ClientError, ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, web
+from aiohttp.abc import AbstractResolver
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth import HASH_SESSION_KEY, SESSION_KEY
@@ -23,7 +25,7 @@ from .models import ProxyGrant
 from .secrets import encrypt_secret
 from .wg_auth import (SESSION_MODES, LoginError, Mode, credentials, login, session_cookies,
                       update_cookies, upstream_headers)
-from .wg_transport import device_socket, target
+from .wg_transport import app_target, device_socket
 from .wireguard import HubError
 from .wg_views import proxy_enabled
 
@@ -69,7 +71,7 @@ def authorize(host_id, token, issue=None):
             or not secrets.compare_digest(session.get(HASH_SESSION_KEY, ""), owner.get_session_auth_hash())):
         return None
     try:
-        upstream = target(grant.app.peer, grant.app.scheme, grant.app.port, grant.app.lan_ip)
+        upstream = app_target(grant.app)
     except OSError:
         return None
     if issue is not None:
@@ -78,6 +80,8 @@ def authorize(host_id, token, issue=None):
                 digest=hashlib.sha256(issue.encode()).hexdigest()):
             return None
     mode = grant.app.login_mode
+    if mode == Mode.ROUTER:
+        mode = Mode.MANUAL
     auth = None
     if mode == Mode.BASIC or (mode in SESSION_MODES and issue is not None):
         auth = credentials(grant.app)
@@ -97,6 +101,19 @@ def save_session(host_id, values):
         raise web.HTTPForbidden()
 
 
+class PeerResolver(AbstractResolver):
+    """Use the certificate name for TLS and Host, always dial the numeric WireGuard IP."""
+    def __init__(self, peer_ip):
+        self.peer_ip = peer_ip
+
+    async def resolve(self, host, port=0, family=socket.AF_INET):
+        return [dict(hostname=host, host=self.peer_ip, port=port, family=socket.AF_INET,
+                     proto=socket.IPPROTO_TCP, flags=socket.AI_NUMERICHOST)]
+
+    async def close(self):
+        pass
+
+
 def client(peer_ip):
     async def reject_redirect(*args):
         raise OSError("Upstream redirect")
@@ -106,7 +123,7 @@ def client(peer_ip):
     def connect(_):
         return device_socket(peer_ip) if settings.WG_LAN_SLOTS else device_socket()
 
-    connector = TCPConnector(socket_factory=connect, use_dns_cache=False)
+    connector = TCPConnector(socket_factory=connect, use_dns_cache=False, resolver=PeerResolver(peer_ip))
     return ClientSession(connector=connector, trace_configs=[trace], cookie_jar=DummyCookieJar(), auto_decompress=False,
                          timeout=ClientTimeout(total=60, sock_connect=6), trust_env=False)
 
@@ -127,7 +144,7 @@ async def probe(app):
     if not app.peer.registered:
         return ProbeResult(False, "Подключение не зарегистрировано на хабе.")
     try:
-        url = target(app.peer, app.scheme, app.port, app.lan_ip)
+        url = app_target(app)
     except (OSError, ValueError, HubError):
         return ProbeResult(False, "Проверьте адрес приложения, порт и настройки хаба.")
     try:
@@ -144,7 +161,7 @@ async def probe(app):
     except asyncio.TimeoutError:
         return ProbeResult(False, "Нет ответа за 6 секунд. Проверьте туннель и правила доступа.")
     except ssl.SSLCertVerificationError:
-        return ProbeResult(False, "Не удалось проверить сертификат HTTPS для этого IP.")
+        return ProbeResult(False, "Не удалось проверить сертификат HTTPS для этого адреса.")
     except ssl.SSLError:
         return ProbeResult(False, "Ошибка TLS. Проверьте протокол и порт.")
     except OSError as exc:
@@ -171,7 +188,7 @@ def safe_location(route, path, value):
 def app_headers(request, route):
     headers = {k: request.headers[k] for k in REQUEST_HEADERS if k in request.headers}
     if "Origin" in request.headers:
-        headers["Origin"] = route.upstream
+        headers["Origin"] = route.upstream.removesuffix(":443") if route.upstream.startswith("https://") else route.upstream
     if "Referer" in request.headers:
         headers["Referer"] = route.upstream + "/"
     if route.mode == Mode.MANUAL:

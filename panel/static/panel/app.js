@@ -30,6 +30,16 @@ document.querySelectorAll('input[list="wg-app-ports"]').forEach(name=>{
   suggestPort();
 });
 
+document.querySelectorAll("[data-target-preview]").forEach(preview => {
+  const form = preview.closest("form");
+  const {scheme, lan_ip, port} = form.elements;
+  function showTarget() {
+    preview.textContent = scheme.value.toUpperCase() + " · " + (lan_ip.value || preview.dataset.ip) + ":" + (port.value || "…");
+  }
+  form.addEventListener("input", showTarget);
+  showTarget();
+});
+
 document.querySelectorAll("select[data-wg-rci]").forEach(scheme=>{
   const {hostname, port, internal} = scheme.form.elements;
   function showFields() {
@@ -201,7 +211,12 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
         if (!row) continue;
         row.querySelector(".status-led").className = "status-led " + app.status;
         write(row.querySelector("[data-label-text]"), app.label);
-        write(row.querySelector("[data-check-time]"), app.checked ? " · Проверено " + app.checked : "");
+        const checked = row.querySelector("[data-check-time]");
+        checked.title = app.checked;
+        const fullTime = row.closest(".app-item")?.querySelector("[data-full-time]");
+        if (fullTime) write(fullTime, app.checked ? "Проверено " + app.checked : "");
+        const time = checked.hasAttribute("data-short-time") ? app.checked.slice(11, 16) : "Проверено " + app.checked;
+        write(checked, app.checked ? " · " + time : "");
         const reason = row.querySelector("[data-check-message]");
         write(reason, app.message);
         reason.hidden = !app.message;

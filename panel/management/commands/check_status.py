@@ -1,4 +1,3 @@
-import hashlib
 import json
 import re
 import ssl
@@ -20,6 +19,7 @@ from django.utils import timezone
 from panel.models import Connection
 from panel.wg_transport import handlers as transport_handlers, valid_endpoint
 from panel.secrets import decrypt_secret
+from panel.wg_auth import keenetic_response
 
 
 def https_opener(endpoint="", username="", password="", auth_method="digest", *, peer_ip=None):
@@ -64,8 +64,7 @@ def password_opener(endpoint, username, password, *, peer_ip=None):
     if not realm or not challenge:
         return https_opener(endpoint, username, password, "digest", peer_ip=peer_ip)
 
-    password_md5 = hashlib.md5(f"{username}:{realm}:{password}".encode(), usedforsecurity=False).hexdigest()
-    response_hash = hashlib.sha256(f"{challenge}{password_md5}".encode()).hexdigest()
+    response_hash = keenetic_response(username, password, realm, challenge)
     request = Request(
         auth_url,
         data=json.dumps({"login": username, "password": response_hash}).encode(),

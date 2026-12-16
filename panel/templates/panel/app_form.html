@@ -1,0 +1,70 @@
+{% extends "panel/base.html" %}
+{% block title %}{% if editing %}Настройки приложения{% else %}Добавить приложение{% endif %}{% endblock %}
+{% block crumb %}{{ peer.router.name }}{% endblock %}
+{% block content %}
+<div class="app-editor">
+<a class="back-link" href="{% if preset and not editing %}{% url 'wg_app_add' peer.router_id %}{% else %}{% url 'router' peer.router_id %}{% endif %}">← {% if preset and not editing %}Выбрать другое приложение{% else %}{{ peer.router.name }}{% endif %}</a>
+{% if not preset %}
+<h1>Добавить приложение</h1>
+<p class="app-caption">Выберите приложение для «{{ peer.router.name }}».</p>
+<div class="app-choices">
+  <a href="{% if shortcut %}{% url 'wg_app_edit' peer.router_id shortcut.pk %}{% else %}?preset=keenetic{% endif %}">{% include "panel/app_icon.html" with kind="keenetic" %}<span>Keenetic<small>Веб-интерфейс роутера{% if shortcut %} · Уже добавлен{% endif %}</small></span></a>
+  <a href="?preset=awg">{% include "panel/app_icon.html" with kind="awg" %}<span>AWG Manager<small>Управление AmneziaWG</small></span></a>
+  <a href="?preset=hydra">{% include "panel/app_icon.html" with kind="hydra" %}<span>HydraRoute<small>Маршрутизация трафика</small></span></a>
+  <a href="?preset=custom">{% include "panel/app_icon.html" with kind="custom" %}<span>Другое приложение<small>Указать свой порт и способ входа</small></span></a>
+</div>
+{% endif %}
+{% if form.port_defaults %}
+<datalist id="wg-app-ports">
+  {% for name, port in form.port_defaults.items %}<option value="{{ name }}" data-port="{{ port }}">Порт {{ port }}</option>{% endfor %}
+</datalist>
+{% endif %}
+{% if preset %}
+<form method="post" class="form-card app-config">
+  {% csrf_token %}
+  <div class="app-heading">
+    {% include "panel/app_icon.html" with kind=preset %}
+    <div><h1>{% if editing %}{{ form.instance.name }}{% elif preset == "keenetic" %}Keenetic{% elif preset == "hydra" %}HydraRoute{% elif preset == "awg" %}AWG Manager{% else %}Своё приложение{% endif %}</h1>
+      <small>{{ peer.router.name }} · через WireGuard</small>
+    </div>
+  </div>
+  {{ form.non_field_errors }}
+  {% if preset == "keenetic" %}
+    {% if form.endpoint %}
+      <p class="app-intro">Откроется веб-интерфейс роутера. Адрес и порт уже настроены.</p>
+      {% if form.can_login %}
+      <label class="app-toggle">{{ form.auto }}<span>Входить автоматически<small>Использовать сохранённый логин и пароль от роутера.</small></span></label>
+      {% else %}
+      <p class="app-intro">Войдите на странице Keenetic. Для автовхода настройте HTTPS и вход по паролю в RCI.</p>
+      {% endif %}
+      <details class="app-extra"{% if form.errors %} open{% endif %}><summary>Параметры подключения</summary>
+        {{ form.name.as_field_group }}
+        <p>{{ form.endpoint.scheme|upper }} · {{ peer.ip }} · порт {{ form.endpoint.port }}</p>
+        <a href="{% url 'wg_rci' peer.router_id %}">Настроить управление роутером</a>
+      </details>
+    {% else %}
+      <p class="app-intro">Сначала подключите управление роутером через WireGuard. Панель возьмёт из него адрес и порт.</p>
+      <a class="button-link primary" href="{% url 'wg_rci' peer.router_id %}">Настроить RCI</a>
+      <a class="app-alt" href="{% url 'wg_app_add' peer.router_id %}?preset=custom">Указать адрес и порт вручную</a>
+    {% endif %}
+  {% else %}
+    <details class="app-extra"{% if form.errors or preset == "custom" %} open{% endif %}>
+      <summary>Название, адрес и порт{% if preset != "custom" %}<small data-target-preview data-ip="{{ peer.ip }}">{{ form.scheme.value|upper }} · {{ form.lan_ip.value|default:peer.ip }}:{{ form.port.value }}</small>{% endif %}</summary>
+      {% for field in form %}{% if field.name == "name" or field.name == "lan_ip" or field.name == "scheme" or field.name == "port" %}
+        <p>{{ field.label_tag }} {{ field }}{% if field.help_text %}<span class="helptext" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</span>{% endif %}</p>{{ field.errors }}
+      {% endif %}{% endfor %}
+    </details>
+    <p><label for="{{ form.login_mode.id_for_label }}">Как входить</label>{{ form.login_mode }}</p>{{ form.login_mode.errors }}
+    {% if preset == "awg" %}<p class="app-intro">Для автовхода выберите ту же учётную запись, что и на экране входа AWG Manager.</p>{% endif %}
+    <p>{{ form.login.label_tag }} {{ form.login }}{% if form.login.help_text %}<span class="helptext" id="app_login_helptext">{{ form.login.help_text }}</span>{% endif %}</p>{{ form.login.errors }}
+    <p>{{ form.password.label_tag }} {{ form.password }}<span class="helptext">Сервер сохранит данные в зашифрованном виде и передаст их этому приложению через WireGuard.</span></p>{{ form.password.errors }}
+    {% if form.instance.encrypted_credentials %}<small>Отключение автовхода удалит сохранённый логин и пароль.</small>{% endif %}
+  {% endif %}
+  {% if preset != "keenetic" or form.endpoint %}
+    {% if peer.firewall_enabled %}<p class="app-intro">Панель запросит доступ к этому порту в межсетевом экране роутера.</p>{% endif %}
+    <button class="primary" type="submit">{% if editing %}Сохранить{% elif preset == "keenetic" %}Добавить Keenetic{% else %}Добавить приложение{% endif %}</button>
+  {% endif %}
+</form>
+{% endif %}
+</div>
+{% endblock %}

@@ -478,3 +478,105 @@ body{background:var(--bg);color:var(--text);font-family:inherit}
 .wg-card [data-app-health] { line-height: 1.45; }
 .wg-card [data-check-time] { color: var(--muted); }
 .wg-card [data-check-message] { max-width: 56ch; }
+
+/* Router app launcher and setup */
+.app-editor { max-width: 570px; margin-inline: auto; overflow-wrap: anywhere; }
+.app-editor h1 { font-size: clamp(22px, 5vw, 29px); }
+.app-caption, .app-intro { color: var(--muted); line-height: 1.5; font-size: 14px; }
+.app-choices { display: grid; gap: 10px; }
+.app-choices a, .app-heading, .app-bar, .app-empty {
+  display: flex; align-items: center; gap: 14px;
+}
+.app-choices a {
+  background: var(--surface); padding: 18px; border-radius: 15px; border: 1px solid var(--line);
+  font-size: 16px; font-weight: 700; box-shadow: var(--shadow);
+}
+.app-choices a:hover, .app-choices a:focus-visible { border-color: var(--accent); }
+.app-choices a::after {
+  content: ""; margin-left: auto; width: 8px; height: 8px; transform: rotate(45deg);
+  border-top: 2px solid var(--muted); border-right: 2px solid var(--muted); flex: none;
+}
+.app-editor small, .app-launcher .app-empty small {
+  display: block; color: var(--muted); font-weight: 400; line-height: 1.4; font-size: 13px; margin-top: 4px;
+}
+.app-symbol {
+  flex: none; display: grid; place-items: center; width: 46px; height: 46px;
+  color: var(--muted); background: color-mix(in srgb, currentColor 11%, var(--surface)); border-radius: 14px;
+}
+.symbol-keenetic { color: #158dd6; }
+.symbol-awg { color: #8561dd; }
+.symbol-hydra { color: #139b84; }
+.app-heading { margin-bottom: 20px; }
+.app-heading h1 { font-size: 22px; margin: 0; }
+.app-config .app-intro { font-size: 14px; margin: 14px 0; color: var(--text); }
+.app-config .app-toggle {
+  display: flex; align-items: start; gap: 12px; font-size: 15px; line-height: 1.4; cursor: pointer;
+  background: var(--bg); padding: 15px; border-radius: 12px; margin: 18px 0;
+}
+.app-config .app-toggle input {
+  flex: none; width: 20px; height: 20px; min-height: 0; margin: 1px 0; accent-color: var(--accent);
+}
+.app-extra { border-block: 1px solid var(--line); margin: 16px 0; }
+.app-extra summary { font-size: 14px; font-weight: 600; cursor: pointer; padding: 15px 0; }
+.app-extra[open] { padding-bottom: 14px; }
+.app-extra a, .app-alt { color: var(--accent-dark); font-size: 14px; font-weight: 600; }
+.app-alt { display: block; margin-top: 20px; text-align: center; }
+.app-config > .primary { width: 100%; margin-top: 8px; min-height: 48px; font-size: 15px; }
+.app-config .errorlist { color: var(--red); }
+.app-bar { justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.app-bar h2 { margin: 0; font-size: 19px; }
+.app-bar a { display: flex; align-items: center; min-height: 42px; color: var(--accent-dark); font-weight: 700; font-size: 14px; }
+.app-bar a span { font-size: 18px; margin-right: 3px; }
+.app-empty { border-top: 1px solid var(--line); padding-top: 16px; flex-wrap: wrap; }
+.app-empty > div { flex: 1 1 160px; }
+.app-item {
+  position: relative; display: grid; column-gap: 12px; row-gap: 0; padding: 16px 38px 16px 0;
+  grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
+}
+.app-item:last-child { padding-bottom: 5px; }
+.app-info strong { display: block; line-height: 1.25; font-size: 16px; }
+.app-info small { opacity: 1; font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.app-info .status-led { width: 8px; height: 8px; margin: 0 4px 1px 2px; box-shadow: none; }
+.app-info [data-check-message] { color: var(--text); }
+.app-item .wg-login .primary { display:flex; gap: 6px; align-items:center; min-height: 42px; padding: 9px 13px; font-size: 14px; }
+.app-item .wg-login:has(button:disabled) { grid-column: 2 / -1; margin-top: 8px; }
+.app-options { grid-column: 1 / -1; }
+.app-options summary {
+  position: absolute; top: 16px; right: -6px; display: grid; place-items: center; width: 40px; height: 44px;
+  border-radius: 10px; cursor: pointer; color: var(--muted); list-style: none;
+}
+.app-options summary::-webkit-details-marker { display:none; }
+.app-options summary:hover, .app-options[open] summary { color: var(--text); background: var(--bg); }
+.app-options > div { margin: 12px -38px 0 0; padding: 12px 14px; background: var(--bg); border-radius: 12px; }
+.app-options .wg-actions { margin-top: 12px; }
+@media (max-width: 600px) {
+  .app-launcher.connection-card { padding: 12px 14px 16px; }
+  .app-bar h2 { font-size: 17px; }
+  .app-bar a { font-size: 13px; }
+  .app-item { padding-right: 32px; column-gap: 9px; }
+  .app-options > div { margin-right: -32px; }
+  .app-item .app-symbol { width: 36px; height: 38px; border-radius: 11px; }
+  .app-item .app-symbol svg { width: 21px; }
+  .app-item .wg-login .primary { font-size: 13px; padding: 9px; gap: 4px; }
+  .app-info strong { font-size: 14px; }
+  .app-info [data-check-time] { white-space: nowrap; }
+  .app-empty .primary { width: 100%; }
+  .app-choices a { padding: 14px; gap: 12px; }
+  .app-choices small { font-size: 12px; }
+}
+@media (max-width: 365px) {
+  .app-item .app-symbol { display:none; }
+  .app-item { grid-template-columns: minmax(0,1fr) auto; }
+  .app-item .wg-login:has(button:disabled) { grid-column: 1 / -1; }
+}
+.app-editor .back-link { display: inline-block; margin-bottom: 16px; font-size: 14px; }
+.app-editor, .app-launcher { --muted: #596b80; }
+:root[data-theme=dark] :is(.app-editor, .app-launcher) { --muted: #adbed1; }
+
+.router-heading button svg { display: none; }
+@media (max-width: 620px) {
+  .router-heading.page-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-bottom: 16px; }
+  .router-heading button svg { display: block; }
+  .router-heading button span { display: none; }
+  .router-heading button.secondary { width: 42px; height: 42px; padding: 0; }
+}

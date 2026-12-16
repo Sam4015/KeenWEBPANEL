@@ -22,7 +22,7 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending
 from .wg_health import enqueue_checks, status_data
-from .wg_transport import target
+from .wg_transport import ROUTER_MODES, app_target, router_autologin, router_endpoint
 from .wireguard import HubError, client_config, network, slot, synchronize
 
 
@@ -49,8 +49,10 @@ def entry_problem(request, app):
     if not app.peer.enabled or not app.peer.registered:
         return "Включите WireGuard и проверьте регистрацию на сервере."
     try:
-        target(app.peer, app.scheme, app.port, app.lan_ip)
+        app_target(app)
     except (OSError, ValueError, HubError):
+        if app.login_mode in ROUTER_MODES:
+            return "Параметры управления изменились. Сохраните настройки Keenetic заново."
         return "Проверьте адрес приложения и настройки хаба."
     return ""
 
@@ -171,17 +173,54 @@ def rci(request, pk):
             form.add_error("scheme", "Для управления правилами требуется HTTPS. Сначала завершите отзыв.")
             return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
         host = data["hostname"].lower() if data["scheme"] == "https" else peer.ip
-        Connection.objects.update_or_create(wg_peer=peer, defaults={
-            "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
-            "auth_method": data["auth_method"], "username": data["username"],
-            "password": "fernet$" + encrypt_secret(data["password"]),
-            "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",
-            "checked_at": None, "diagnostic_message": "", "firmware_update_available": None,
-        })
+        with transaction.atomic():
+            # New management credentials require fresh consent before browser auto-login.
+            shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
+            if shortcuts.filter(login_mode=LocalApp.LoginMode.ROUTER_AUTO).exists():
+                messages.info(request, "Данные управления обновлены. Включите автовход заново в настройках приложения Keenetic.")
+            ProxyGrant.objects.filter(app__in=shortcuts).delete()
+            shortcuts.update(login_mode=LocalApp.LoginMode.ROUTER, status="unknown", checked_at=None,
+                             check_message="", check_started_at=None)
+            Connection.objects.update_or_create(wg_peer=peer, defaults={
+                "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
+                "auth_method": data["auth_method"], "username": data["username"],
+                "password": "fernet$" + encrypt_secret(data["password"]),
+                "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",
+                "checked_at": None, "diagnostic_message": "", "firmware_update_available": None,
+            })
         pending(peer)
         messages.success(request, "Настройки RCI сохранены. Для проверки связи нажмите «Проверить сейчас».")
         return redirect("router", pk=pk)
     return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
+
+
+class RouterShortcutForm(forms.ModelForm):
+    auto = forms.BooleanField(label="Входить автоматически", required=False)
+
+    class Meta:
+        model = LocalApp
+        fields = ["name"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        app = self.instance
+        self.endpoint = router_endpoint(app.peer)
+        self.can_login = router_autologin(app.peer)
+        self.initial["auto"] = app.login_mode == LocalApp.LoginMode.ROUTER_AUTO
+        if not app.pk:
+            self.initial["name"] = "Keenetic"
+
+    def clean(self):
+        data = super().clean()
+        if not self.endpoint:
+            raise forms.ValidationError("Сначала настройте управление роутером через WireGuard.")
+        if data.get("auto") and not self.can_login:
+            raise forms.ValidationError("Для автовхода нужен HTTPS и вход в RCI по паролю.")
+        app = self.instance
+        app.scheme, app.port, app.lan_ip = self.endpoint.scheme, self.endpoint.port, ""
+        app.login_mode = LocalApp.LoginMode.ROUTER_AUTO if data.get("auto") else LocalApp.LoginMode.ROUTER
+        app.encrypted_credentials = ""
+        return data
 
 
 class AppForm(forms.ModelForm):
@@ -205,6 +244,9 @@ class AppForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["login_mode"].choices = [
+            (key, label) for key, label in LocalApp.LoginMode.choices if key not in ROUTER_MODES
+        ]
         address = self.fields["lan_ip"]
         address.choices = [("", f"VPN · {self.instance.peer.ip}")]
         if settings.WG_LAN_SLOTS:
@@ -289,7 +331,23 @@ class AppForm(forms.ModelForm):
 def app_edit(request, pk, app_pk=None):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     app = get_object_or_404(peer.apps, pk=app_pk) if app_pk else LocalApp(peer=peer)
-    form = AppForm(request.POST or None, instance=app)
+    preset = request.GET.get("preset", "")
+    if app_pk:
+        preset = app.icon_kind
+    elif preset not in ("keenetic", "awg", "hydra", "custom"):
+        preset = "custom" if request.method == "POST" else ""
+    post = request.POST if request.method == "POST" else None
+    if preset == "keenetic":
+        form = RouterShortcutForm(post, instance=app, auto_id="app_%s")
+    else:
+        form = AppForm(post, instance=app, auto_id="app_%s")
+        if preset in ("awg", "hydra") and not app_pk:
+            name, port = ("AWG Manager", 2222) if preset == "awg" else ("HydraRoute", 2000)
+            addresses = form.fields["lan_ip"].choices
+            form.initial.update(name=name, port=port, scheme="http", lan_ip=addresses[-1][0])
+            modes = [("awg_entware", "Автовход · Entware"), ("awg", "Автовход · Keenetic")] if preset == "awg" else [
+                ("hydra", "Входить автоматически")]
+            form.fields["login_mode"].choices = [("manual", "Без автовхода"), *modes]
     if request.method == "POST" and form.is_valid():
         try:
             with transaction.atomic():
@@ -302,8 +360,11 @@ def app_edit(request, pk, app_pk=None):
                 transaction.on_commit(lambda: enqueue_checks(peer.pk, app.pk))
             return redirect("router", pk=pk)
         except IntegrityError:
-            form.add_error("port", "Такой адрес уже зарегистрирован.")
-    return render(request, "panel/form.html", {"title": f"Веб-приложение · {peer.ip}", "form": form})
+            form.add_error(None, "Этот адрес уже добавлен. Откройте настройки существующего приложения.")
+    return render(request, "panel/app_form.html", {
+        "peer": peer, "form": form, "preset": preset, "editing": bool(app_pk),
+        "shortcut": peer.apps.filter(login_mode__in=ROUTER_MODES).first() if not app_pk else None,
+    })
 
 
 @require_GET

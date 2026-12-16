@@ -8,7 +8,7 @@ from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Proxy
 
 from django.conf import settings
 
-from .models import DOMAIN_RE
+from .models import DOMAIN_RE, LocalApp
 from .wireguard import HubError, network, slot
 
 
@@ -25,6 +25,47 @@ def target(peer, scheme, port, lan_ip=""):
     except HubError:
         raise OSError("Invalid WireGuard slot") from None
     return f"{scheme}://{lan_ip or peer.ip}:{port}"
+
+
+ROUTER_MODES = (LocalApp.LoginMode.ROUTER, LocalApp.LoginMode.ROUTER_AUTO)
+
+
+def router_endpoint(peer):
+    """Only the management origin stored for this peer. Never accept a URL from a shortcut."""
+    rci = getattr(peer, "rci", None)
+    if not rci or rci.router_id != peer.router_id or rci.wg_peer_id != peer.pk:
+        return None
+    try:
+        url = urlsplit(rci.endpoint)
+        if url.scheme == "https" and DOMAIN_RE.fullmatch(url.hostname or ""):
+            host = url.hostname
+        elif url.scheme == "http":
+            host = peer.ip
+        else:
+            return None
+        if url.port and rci.endpoint == f"{url.scheme}://{host}:{url.port}":
+            return url
+    except ValueError:
+        pass
+    return None
+
+
+def router_autologin(peer):
+    url = router_endpoint(peer)
+    return bool(url and url.scheme == "https" and peer.rci.auth_method == "digest"
+                and peer.rci.username and peer.rci.password.startswith("fernet$"))
+
+
+def app_target(app):
+    address = target(app.peer, app.scheme, app.port, app.lan_ip)
+    if app.login_mode not in ROUTER_MODES:
+        return address
+    url = router_endpoint(app.peer)
+    if not url or app.lan_ip or (url.scheme, url.port) != (app.scheme, app.port):
+        raise OSError("Router endpoint changed")
+    if app.login_mode == LocalApp.LoginMode.ROUTER_AUTO and not router_autologin(app.peer):
+        raise OSError("Router credentials unavailable")
+    return url.geturl()
 
 
 def valid_endpoint(connection, url):
