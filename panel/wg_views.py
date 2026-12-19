@@ -25,7 +25,8 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending
 from .wg_health import enqueue_checks, status_data
-from .wg_transport import ROUTER_MODES, read_peer_pin, valid_pin, app_target, router_autologin, router_endpoint
+from .wg_transport import (ROUTER_MODES, SNI_REQUIRED, app_target, read_peer_pin, router_autologin,
+                           router_endpoint, tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
 
 
@@ -168,6 +169,23 @@ def revoke_shortcuts(peer):
                      check_message="", check_started_at=None)
 
 
+class CertificateNameForm(forms.Form):
+    hostname = forms.CharField(label="Домен сертификата роутера", max_length=253, validators=[validate_domain],
+                               widget=forms.TextInput(attrs={"autocapitalize": "none", "spellcheck": "false",
+                                                             "placeholder": "router.keenetic.pro"}))
+
+
+def suggested_hostname(peer):
+    # A suggestion is never used until explicitly submitted by the owner.
+    from .client_summary import https_origin
+    names = {urlsplit(https_origin(c)).hostname for c in peer.router.connections.filter(wg_peer=None)}
+    names.discard(None)
+    names.update(d.lower() for d in PanelLink.objects.filter(
+        owner=peer.router.owner, router=peer.router, kind=PanelLink.Kind.ROUTER
+    ).values_list("domain", flat=True) if DOMAIN_RE.fullmatch(d))
+    return next(iter(names)) if len(names) == 1 else ""
+
+
 @never_cache
 @sensitive_post_parameters("wg_password")
 @sensitive_variables()
@@ -183,10 +201,17 @@ def access(request, pk):
     saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
     pinned = bool(current and valid_pin(current.wg_tls_pin))
     action = request.POST.get("access")
+    named = action == "domain"
     form = wg_setup.RouterLogin(request.POST if action == "password" else None,
                                  initial={"wg_username": (current and current.username) or "admin"})
     context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,
                "pin": current.wg_tls_pin if pinned else ""}
+
+    can_name = saved or (current and current.wg_tls_pin == "pending" and current.password.startswith("fernet$"))
+    if can_name:
+        context["domain_form"] = CertificateNameForm(
+            request.POST if action == "domain" else None, initial={"hostname": suggested_hostname(peer)})
+        context["need_domain"] = action == "domain" or current.diagnostic_message == SNI_REQUIRED
 
     def show():
         return render(request, "panel/access.html", context)
@@ -196,8 +221,8 @@ def access(request, pk):
     if action in ("inspect", "replace") and pinned:
         try:
             candidate = read_peer_pin(peer)
-        except (OSError, ValueError):
-            messages.error(request, "Сертификат недоступен или просрочен. Проверьте туннель и HTTPS на роутере.")
+        except (OSError, ValueError) as error:
+            messages.error(request, tls_diagnostic(error))
             return show()
         if candidate == current.wg_tls_pin:
             messages.info(request, "Сертификат совпадает с сохранённым.")
@@ -215,26 +240,43 @@ def access(request, pk):
             current.diagnostic_message = ""
             current.save(update_fields=["wg_tls_pin", "checked_at", "status", "diagnostic_message"])
     else:
-        if action == "reuse" and saved:
+        if named and (not can_name or not context["domain_form"].is_valid()):
+            return show()
+        if named or (action == "reuse" and saved):
             credentials = {field: getattr(current, field) for field in ("username", "password", "auth_method")}
         elif action == "password" and form.is_valid():
             credentials = form.credentials()
         else:
             return show()
         profile = wg_setup.auto_profile(peer, credentials)
-        if saved:
-            # Check HTTPS on the same peer before changing the old HTTP profile.
+        if saved or named:
+            # Always dial the registered VPN IP. A name selects the ordinary
+            # CA-verified HTTPS transport, never an exception to certificate checks.
+            if named:
+                host = context["domain_form"].cleaned_data["hostname"].lower()
+                profile.update(endpoint=f"https://{host}:443", wg_tls_pin="")
             try:
-                profile["wg_tls_pin"] = read_peer_pin(peer)
+                if not named:
+                    profile["wg_tls_pin"] = read_peer_pin(peer)
                 test = Connection(**profile)
-                ok, _ = probe_connection(test)
-            except (OSError, ValueError, InvalidToken):
-                ok = False
+                ok, version = probe_connection(test)
+                detail = test.diagnostic_message or "Проверьте доступ к HTTPS и данные входа."
+            except InvalidToken:
+                ok, detail = False, "Не удалось прочитать сохранённые данные входа."
+            except (OSError, ValueError) as error:
+                ok, detail = False, tls_diagnostic(error)
             if not ok:
-                messages.error(request, "Не удалось подтвердить вход по HTTPS. Старые настройки сохранены. Проверьте доступ к порту 443 и данные входа.")
+                if detail == SNI_REQUIRED:
+                    context["need_domain"] = True
+                messages.error(request, f"{detail} Старые настройки сохранены.")
                 return show()
         with transaction.atomic():
-            if saved:
+            if named and not Connection.objects.select_for_update().filter(
+                    pk=current.pk, wg_peer=peer, endpoint=current.endpoint,
+                    wg_tls_pin=current.wg_tls_pin, password=current.password).exists():
+                messages.error(request, "Настройки уже изменились. Обновите карточку.")
+                return redirect("router", pk=pk)
+            if saved or named:
                 shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
                 if shortcuts.exists():
                     if shortcuts.count() != 1 or peer.apps.exclude(login_mode__in=ROUTER_MODES).filter(
@@ -248,10 +290,17 @@ def access(request, pk):
             revoke_shortcuts(peer)
             peer.firewall_http = False
             peer.save(update_fields=["firewall_http"])
-            Connection.objects.update_or_create(wg_peer=peer, defaults={
-                **profile, "status": "unknown", "checked_at": None, "diagnostic_message": ""})
+            profile.update(status="unknown", checked_at=None, diagnostic_message="")
+            if named:
+                now = timezone.now()
+                profile.update(status="online", checked_at=now, firmware=version, firmware_at=now,
+                               diagnostic_message="Вход по HTTPS через WireGuard подтверждён.")
+            Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
     pending(peer)
-    messages.success(request, "Доступ сохранён. Панель проверит подключение автоматически в течение двух минут.")
+    if named:
+        messages.success(request, "Вход по HTTPS через WireGuard подтверждён. Настройки сохранены.")
+    else:
+        messages.success(request, "Доступ сохранён. Панель проверит подключение автоматически в течение двух минут.")
     return redirect("router", pk=pk)
 
 

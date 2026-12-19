@@ -141,6 +141,24 @@ def fingerprint(der):
     return hashlib.sha256(der).hexdigest()
 
 
+SNI_REQUIRED = "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера."
+
+
+def tls_diagnostic(error):
+    # Only fixed, safe descriptions may reach the UI. Never echo a router response.
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return "Проверьте срок действия сертификата HTTPS на роутере."
+    if isinstance(error, ssl.SSLError):
+        if getattr(error, "reason", "") in {"TLSV1_UNRECOGNIZED_NAME", "TLSV1_ALERT_UNRECOGNIZED_NAME"}:
+            return SNI_REQUIRED
+        return "Порт 443 ответил, но не удалось установить TLS. Проверьте настройки HTTPS на роутере."
+    if isinstance(error, ConnectionRefusedError):
+        return "Роутер отклонил соединение на порту 443. Проверьте порт HTTPS в службах управления."
+    if isinstance(error, TimeoutError):
+        return "Истекло время ожидания HTTPS на порту 443. Проверьте маршрут и правила WireGuard."
+    return "Не удалось получить сертификат через WireGuard. Проверьте доступ к HTTPS на порту 443."
+
+
 def read_peer_pin(peer):
     """TLS handshake only. No credentials, proxy, DNS, HTTP or redirects."""
     if peer.tunnel[0] != "online" or target(peer, "https", 443) != auto_endpoint(peer):

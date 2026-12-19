@@ -17,7 +17,7 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from panel.models import Connection
-from panel.wg_transport import enroll, handlers as transport_handlers, valid_endpoint
+from panel.wg_transport import SNI_REQUIRED, enroll, handlers as transport_handlers, tls_diagnostic, valid_endpoint
 from panel.secrets import decrypt_secret
 from panel.wg_auth import keenetic_response
 
@@ -95,12 +95,10 @@ def probe_connection(connection):
         try:
             enroll(connection)
         except (OSError, ValueError) as error:
-            if isinstance(error, ssl.SSLCertVerificationError):
-                connection.diagnostic_message = "Проверьте срок действия сертификата HTTPS на роутере."
-            elif connection.wg_peer.tunnel[0] != "online":
+            if connection.wg_peer.tunnel[0] != "online":
                 connection.diagnostic_message = "Ожидаем подключения WireGuard. Управление настроится автоматически."
             else:
-                connection.diagnostic_message = "Нет доступа к HTTPS через WireGuard. Проверьте порт 443 и разрешения на роутере."
+                connection.diagnostic_message = tls_diagnostic(error)
             return False, ""
     endpoint = urlsplit(connection.endpoint)
     if not valid_endpoint(connection, endpoint):
@@ -137,7 +135,11 @@ def probe_connection(connection):
                 "Сертификат HTTPS не прошёл проверку. Проверьте домен роутера, срок и цепочку доверия."
             )
         elif connection.wg_peer_id and isinstance(reason, ssl.SSLError):
-            connection.diagnostic_message = "Ошибка TLS. Проверьте, что на выбранном порту роутера включён HTTPS."
+            if tls_diagnostic(reason) == SNI_REQUIRED:
+                connection.diagnostic_message = ("Keenetic отклонил имя TLS (SNI). Сверьте домен в настройках доступа."
+                                                 if not connection.wg_tls_pin else SNI_REQUIRED)
+            else:
+                connection.diagnostic_message = "Ошибка TLS. Проверьте, что на выбранном порту роутера включён HTTPS."
         return False, ""
 
 
@@ -506,7 +508,15 @@ def refresh_connection(connection):
             if connection.wg_peer_id else "Роутер не ответил на проверку"
         )
 
-    connection.save(update_fields=update_fields + ["diagnostic_message"])
+    if connection.wg_peer_id and connection.wg_tls_pin == "pending":
+        # A concurrent timer/manual check or a verified domain may already
+        # have finished enrollment. Never overwrite that result with a stale error.
+        Connection.objects.filter(pk=connection.pk, wg_peer_id=connection.wg_peer_id,
+                                  wg_tls_pin="pending", endpoint=connection.endpoint,
+                                  password=connection.password).update(
+            checked_at=now, status=connection.status, diagnostic_message=connection.diagnostic_message)
+    else:
+        connection.save(update_fields=update_fields + ["diagnostic_message"])
     return connection
 
 

@@ -15,7 +15,7 @@
         {% if wg_available %}
         <label class="choice">
           <span class="row"><span class="symbol"><svg><use href="#i-lock"/></svg></span><span class="grow">WireGuard<small>Через VPN-туннель</small></span><input type="radio" name="via" value="wg"{% if not form.errors %} checked{% endif %}></span>
-          <small>Для локальных приложений и роутеров без публичного адреса. CrazeDNS не нужен.</small>
+          <small>Для локальных приложений и роутеров без публичного адреса.</small>
         </label>
         {% endif %}
         <label class="choice">
@@ -32,7 +32,7 @@
       <fieldset data-wg-intro disabled>
         <p>Введите данные роутера один раз. После импорта конфига панель сама подключится через WireGuard.</p>
         {{ wg_login_form.as_p }}
-        <small>Без пароля создадим только туннель. Для управления панель запомнит первый сертификат HTTPS роутера внутри туннеля.</small>
+        <small>Без пароля создадим только туннель. Если Keenetic потребует имя сертификата, его можно указать в карточке.</small>
         {% include "panel/rule_consent.html" %}
       </fieldset>
       <fieldset data-https-fields disabled>

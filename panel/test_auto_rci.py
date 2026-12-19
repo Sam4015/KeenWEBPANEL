@@ -11,9 +11,9 @@ from django.utils import timezone
 from .management.commands.check_status import probe_connection, refresh_connection
 from .models import Connection, Router, User, WireGuardPeer
 from .secrets import decrypt_secret
-from .test_wg_https import tls_router
+from .test_wg_https import HOST, tls_router
 from .test_wireguard import CONFIG, SERVER
-from .wg_transport import auto_endpoint, read_peer_pin, router_endpoint
+from .wg_transport import SNI_REQUIRED, auto_endpoint, read_peer_pin, router_endpoint
 
 
 @override_settings(**CONFIG)
@@ -177,3 +177,85 @@ class AutoRCITests(TestCase):
             self.assertEqual(server.requests, [])
         c.refresh_from_db()
         self.assertEqual(c.wg_tls_pin, "b"*64)
+
+    def test_sni_alert_then_verified_hostname_preserves_password_and_tunnel(self):
+        self.create(allow_rules="yes")
+        self.online()
+        c = self.peer.rci
+        password = c.password
+        self.owner.panels.create(router=self.peer.router, kind="router", domain=HOST)
+        with tls_router(require_sni=True) as server:
+            refresh_connection(c)
+            self.assertEqual(c.diagnostic_message, SNI_REQUIRED)
+            self.assertEqual(server.names, [None])
+            self.assertEqual(server.requests, [])
+            page = self.client.get(self.access, secure=True)
+            self.assertTrue(page.context["need_domain"])
+            self.assertContains(page, f'value="{HOST}"')
+            self.assertNotContains(page, "private-login")
+            self.assertNotContains(page, password)
+            result = self.client.post(self.access, {"access": "domain", "hostname": HOST.upper()}, secure=True)
+            self.assertRedirects(result, self.path, fetch_redirect_response=False)
+            self.assertEqual(server.names[1:], [HOST] * 3)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            self.assertEqual(server.requests[-1], ("/rci/show/version", HOST+":443"))
+        c.refresh_from_db()
+        self.assertEqual((c.endpoint, c.wg_tls_pin, c.password), (f"https://{HOST}:443", "", password))
+        self.assertEqual((c.status, c.firmware), ("online", "5.1.9"))
+        self.assertTrue(c.wg_peer.firewall_enabled)
+        self.assertEqual(self.peer.router.connections.count(), 1)
+
+    def test_untrusted_or_invalid_hostname_keeps_pending_and_never_authenticates(self):
+        self.create()
+        self.online()
+        c = self.peer.rci
+        with tls_router() as server:
+            for host in ("", "10.77.0.3", "https://router.example.test", "foo:443", "user@host.test"):
+                page = self.client.post(self.access, {"access": "domain", "hostname": host}, secure=True)
+                self.assertIn("hostname", page.context["domain_form"].errors)
+            self.assertEqual(server.destinations, [])
+            page = self.client.post(self.access, {"access": "domain", "hostname": "wrong.test"}, secure=True)
+            self.assertContains(page, "Старые настройки сохранены")
+            self.assertContains(page, "Сертификат HTTPS")
+            self.assertEqual(server.names, ["wrong.test"])
+            self.assertEqual(server.requests, [])
+        c.refresh_from_db()
+        self.assertEqual(c.wg_tls_pin, "pending")
+        self.assertEqual(c.endpoint, auto_endpoint(self.peer))
+
+    def test_reuse_http_with_sni_token_and_same_tunnel(self):
+        self.create(wg_password="")
+        self.online()
+        self.client.post(self.path + "wg/rci/", {"scheme": "http", "port": 80, "auth_method": "token",
+                         "password": "allowed", "internal": "on"}, secure=True)
+        with tls_router(require_sni=True) as server:
+            page = self.client.post(self.access, {"access": "reuse"}, secure=True)
+            self.assertContains(page, SNI_REQUIRED)
+            self.assertTrue(page.context["need_domain"])
+            self.assertEqual(server.requests, [])
+            result = self.client.post(self.access, {"access": "domain", "hostname": HOST}, secure=True)
+            self.assertRedirects(result, self.path, fetch_redirect_response=False)
+            self.assertEqual(server.requests, [("/rci/show/version", HOST+":443")])
+            self.assertFalse(Connection.objects.get().wg_peer.firewall_http)
+
+    def test_named_flow_cannot_replace_saved_pin_or_cross_routers(self):
+        self.create()
+        self.online()
+        self.owner.panels.create(router=self.owner.routers.create(name="Second"), kind="router", domain=HOST)
+        self.assertNotContains(self.client.get(self.access, secure=True), HOST)
+        Connection.objects.filter(pk=self.peer.rci.pk).update(wg_tls_pin="a"*64)
+        with tls_router() as server:
+            self.client.post(self.access, {"access": "domain", "hostname": HOST}, secure=True)
+            self.assertEqual(server.destinations, [])
+        self.assertEqual(Connection.objects.get().wg_tls_pin, "a"*64)
+
+    def test_stale_pending_probe_does_not_replace_verified_domain_status(self):
+        self.create()
+        self.online()
+        c = self.peer.rci
+        Connection.objects.filter(pk=c.pk).update(wg_tls_pin="", endpoint=f"https://{HOST}:443",
+                                                   status="online", diagnostic_message="ok")
+        with tls_router(require_sni=True):
+            refresh_connection(c)
+        c.refresh_from_db()
+        self.assertEqual((c.status, c.diagnostic_message), ("online", "ok"))

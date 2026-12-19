@@ -82,14 +82,20 @@ class Keenetic(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def tls_router():
+def tls_router(*, require_sni=False):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Keenetic) as server:
         path = Path(folder)
         certificate(path)
         server.requests, server.names, server.destinations = [], [], []
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(path / "cert.pem", path / "key.pem")
-        context.set_servername_callback(lambda sock, name, ctx: server.names.append(name))
+
+        def select_certificate(sock, name, ctx):
+            server.names.append(name)
+            if require_sni and name != HOST:
+                return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+
+        context.sni_callback = select_certificate
         server.socket = context.wrap_socket(server.socket, server_side=True)
 
         class Dial(socket.socket):
