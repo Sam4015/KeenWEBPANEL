@@ -2,58 +2,35 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Keenetic{% endblock %} · Keenetic</title>
-<link rel="stylesheet" href="{% static 'panel/app.css' %}?v=wireguard-apps-4">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){}</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Панель{% endblock %} · Keenetic</title>
+  <link rel="stylesheet" href="{% static 'panel/app.css' %}?v=client-ui-1">
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){}</script>
 </head>
 <body>
+{% include "panel/icons.html" %}
 {% if user.is_authenticated %}
 <div class="app-frame">
   <aside class="sidebar">
-    <a class="brand" href="{% url 'overview' %}"><span class="brand-icon">K</span><span>Keenetic<span class="brand-muted"> Control</span></span></a>
-    <div class="sidebar-label">Управление</div>
-    <nav class="side-nav" aria-label="Основная навигация">
-      <button class="nav-modal-button" type="button" data-open-client-dialog><span class="nav-icon">＋</span>Добавить объект</button>
-      <a class="{% if request.resolver_match.url_name == 'overview' %}active{% endif %}" href="{% url 'overview' %}"><span class="nav-icon">⌂</span>Обзор</a>
-      <a class="{% if request.resolver_match.url_name == 'clients' or request.resolver_match.url_name == 'router' or request.resolver_match.url_name == 'connection_add' or request.resolver_match.url_name == 'connection_edit' or request.resolver_match.url_name == 'panel_access_add' or request.resolver_match.url_name == 'panel_access_edit' or request.resolver_match.url_name == 'panel_access_delete' %}active{% endif %}" href="{% url 'clients' %}"><span class="nav-icon">♙</span>Клиенты</a>
-      <a class="{% if request.resolver_match.url_name == 'settings' or request.resolver_match.url_name == 'change_password' %}active{% endif %}" href="{% url 'settings' %}"><span class="nav-icon">⚙</span>Настройки</a>
-    </nav>
-    <div class="sidebar-bottom">
-      <div class="connection-hint"><span class="hint-led"></span><span><strong>Панель защищена</strong><small>Безопасное соединение</small></span></div>
-      <div class="profile-row"><span class="avatar">{{ user.username|first|upper }}</span><span class="profile-name"><strong>{{ user.username }}</strong><small>Администратор</small></span><button class="icon-button" id="theme-toggle" aria-label="Сменить тему">◐</button></div>
-    </div>
+    <a class="brand" href="{% url 'overview' %}"><span class="brand-icon"><svg><use href="#i-router"/></svg></span>Keenetic<span>Control</span></a>
+    {% include "panel/navigation.html" with nav_class="side-nav" %}
+    <div class="profile"><span class="symbol">{{ user.username|first|upper }}</span><div>{{ user.username }}<small>Учётная запись</small></div></div>
   </aside>
   <div class="workspace">
-    <header class="topbar"><div class="breadcrumb"><span>Сеть</span><b> / </b>{% block crumb %}Панель управления{% endblock %}</div><div class="top-actions"><span class="secure-mark">● HTTPS</span></div></header>
-{% else %}
-<header class="login-topbar"><a class="brand" href="{% url 'login' %}"><span class="brand-icon">K</span><span>Keenetic<span class="brand-muted"> Control</span></span></a></header>
+    <header class="topbar"><div class="breadcrumb"><a href="{% url 'overview' %}">Сеть</a> <span>/</span> <b>{% block crumb %}Панель управления{% endblock %}</b></div>
+      <div class="row">{% if request.is_secure %}<span class="badge online"><i></i>HTTPS</span>{% endif %}<button class="square" id="theme-toggle" aria-label="Сменить тему"><svg><use href="#i-theme"/></svg></button></div>
+    </header>
 {% endif %}
-{% if user.is_authenticated %}<main class="shell">{% else %}<main class="shell login-shell">{% endif %}
-{% if messages %}{% for message in messages %}<div class="notice">{{ message }}</div>{% endfor %}{% endif %}
-{% block content %}{% endblock %}
+<main class="{% if user.is_authenticated %}shell{% else %}login-shell{% endif %}">
+  {% for message in messages %}<div class="notice {{ message.tags }}" role="status">{{ message }}</div>{% endfor %}
+  {% block content %}{% endblock %}
 </main>
-{% if user.is_authenticated %}</div><nav class="mobile-nav" aria-label="Основная навигация"><button class="nav-modal-button" type="button" data-open-client-dialog><span>＋</span>Добавить объект</button><a class="{% if request.resolver_match.url_name == 'overview' %}active{% endif %}" href="{% url 'overview' %}"><span>⌂</span>Обзор</a><a class="{% if request.resolver_match.url_name == 'clients' or request.resolver_match.url_name == 'router' or request.resolver_match.url_name == 'connection_add' or request.resolver_match.url_name == 'connection_edit' or request.resolver_match.url_name == 'panel_access_add' or request.resolver_match.url_name == 'panel_access_edit' or request.resolver_match.url_name == 'panel_access_delete' %}active{% endif %}" href="{% url 'clients' %}"><span>♙</span>Клиенты</a><a class="{% if request.resolver_match.url_name == 'settings' or request.resolver_match.url_name == 'change_password' %}active{% endif %}" href="{% url 'settings' %}"><span>⚙</span>Настройки</a></nav></div>{% endif %}
 {% if user.is_authenticated %}
-<dialog class="client-create-dialog" id="client-create-dialog" aria-labelledby="client-dialog-title" data-auto-open="{{ client_create_auto_open|yesno:'true,false' }}">
-  <div class="client-dialog-head">
-    <div><div class="eyebrow">НОВЫЙ КЛИЕНТ</div><h2 id="client-dialog-title">Данные подключения</h2></div>
-    <button class="dialog-close" type="button" aria-label="Закрыть окно" data-close-client-dialog data-return-to-overview="{% url 'overview' %}">×</button>
   </div>
-  <form method="post" action="{% url 'router_add' %}" class="form-card client-create-form">
-    {% csrf_token %}
-    {{ client_create_form.as_p }}
-    <div class="client-dialog-actions"><button class="secondary" type="button" data-close-client-dialog>Отмена</button><button class="primary" type="submit">Создать клиента</button></div>
-  </form>
-  {% if wg_available %}
-  <details class="form-card"><summary>Добавить без публичного адреса через WireGuard</summary>
-    <form method="post" action="{% url 'router_add' %}">{% csrf_token %}
-      <label>Название клиента <input name="name" maxlength="100" required></label>
-      <button class="primary">Создать и перейти к настройке</button>
-    </form>
-  </details>
-  {% endif %}
-</dialog>
+  {% include "panel/navigation.html" with nav_class="mobile-nav" %}
+</div>
+{% include "panel/create_dialog.html" with form=client_create_form %}
 {% endif %}
-<script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8-wg1-tls1-ports1-login1-lan1-health2" defer></script>
+<script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8-client-ui-1" defer></script>
 </body></html>

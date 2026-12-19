@@ -1,4 +1,10 @@
-document.querySelector("#theme-toggle")?.addEventListener("click",()=>{const root=document.documentElement;root.dataset.theme=root.dataset.theme==="dark"?"light":"dark";localStorage.setItem("theme",root.dataset.theme)});
+document.querySelectorAll("#theme-toggle, [data-theme-toggle]").forEach(button => {
+  button.addEventListener("click", () => {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    try { localStorage.setItem("theme", root.dataset.theme); } catch {}
+  });
+});
 document.querySelectorAll("input[pattern]").forEach(input=>{input.addEventListener("invalid",()=>{if(input.validity.patternMismatch)input.setCustomValidity("Введите домен без протокола, пути и порта.")});input.addEventListener("input",()=>input.setCustomValidity(""))});
 document.querySelectorAll('input[type="password"]').forEach(input=>{const wrapper=document.createElement("span");wrapper.className="password-field";input.parentNode.insertBefore(wrapper,input);wrapper.append(input);const toggle=document.createElement("button");toggle.type="button";toggle.className="password-toggle";toggle.textContent="Показать";toggle.setAttribute("aria-label","Показать пароль");toggle.setAttribute("aria-pressed","false");toggle.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();const visible=input.type==="password";input.type=visible?"text":"password";toggle.textContent=visible?"Скрыть":"Показать";toggle.setAttribute("aria-label",visible?"Скрыть пароль":"Показать пароль");toggle.setAttribute("aria-pressed",String(visible));input.focus()});wrapper.append(toggle)});
 
@@ -57,12 +63,123 @@ document.querySelectorAll("select[data-wg-rci]").forEach(scheme=>{
   showFields();
 });
 
-const clientDialog=document.querySelector("#client-create-dialog");
-const openClientDialog=()=>{if(!clientDialog)return;if(typeof clientDialog.showModal==="function")clientDialog.showModal();else clientDialog.setAttribute("open","")};
-document.querySelectorAll("[data-open-client-dialog]").forEach(button=>button.addEventListener("click",openClientDialog));
-document.querySelectorAll("[data-close-client-dialog]").forEach(button=>button.addEventListener("click",()=>{clientDialog?.close?.();const target=button.dataset.returnToOverview;if(target)window.location.assign(target)}));
-clientDialog?.addEventListener("click",event=>{if(event.target===clientDialog)clientDialog.close()});
-if(clientDialog?.dataset.autoOpen==="true")openClientDialog();
+const clientDialog = document.querySelector("#client-create-dialog");
+if (clientDialog) {
+  const form = clientDialog.querySelector("[data-create]");
+  const first = form.querySelector("[data-first]");
+  const second = form.querySelector("[data-second]");
+  const https = form.querySelector("[data-https-fields]");
+  const {name, username, password, auth_method: auth} = form.elements;
+  function showCredentials() {
+    if (!auth) return;
+    const token = auth.value === "token";
+    form.querySelector("[data-login]").hidden = token;
+    username.disabled = token;
+    username.required = !token;
+    password.labels[0].textContent = token ? "Токен доступа" : "Пароль Keenetic";
+  }
+  function showStep(next) {
+    const wg = form.elements.via.value === "wg";
+    if (!first) return;
+    first.hidden = next;
+    second.hidden = !next;
+    https.disabled = https.hidden = !next || wg;
+    form.querySelector("[data-wg-intro]").hidden = !wg;
+    form.querySelector("[data-setup-title]").textContent = (wg ? "WireGuard" : "HTTPS") + " · " + name.value;
+    showCredentials();
+    clientDialog.scrollTop = 0;
+    if (clientDialog.open) (next ? (wg ? form.querySelector("[type=submit]") : form.elements.endpoint) : name)?.focus();
+  }
+  function proceed() {
+    name.value = name.value.trim();
+    if (name.reportValidity()) showStep(true);
+  }
+  form.querySelector("[data-next]")?.addEventListener("click", proceed);
+  form.querySelector("[data-prev]")?.addEventListener("click", () => showStep(false));
+  auth?.addEventListener("change", () => {
+    password.value = "";
+    showCredentials();
+  });
+  form.addEventListener("submit", event => {
+    if (!first) return;
+    if (!first.hidden) {
+      event.preventDefault();
+      proceed();
+    } else {
+      form.querySelector("[type=submit]").disabled = true;
+    }
+  });
+  document.querySelectorAll("[data-open-client-dialog]").forEach(button => button.addEventListener("click", () => {
+    showStep(false);
+    clientDialog.showModal();
+  }));
+  const close = clientDialog.querySelector("[data-close-client-dialog]");
+  close.addEventListener("click", () => clientDialog.close());
+  clientDialog.addEventListener("close", () => {
+    form.reset();
+    if (clientDialog.dataset.autoOpen === "true") location.assign(close.dataset.returnToOverview);
+  });
+  if (clientDialog.dataset.autoOpen === "true") {
+    showStep(form.hasAttribute("data-retry") && !!name.value.trim() && !first.querySelector(".errorlist"));
+    clientDialog.showModal();
+  }
+}
+
+document.querySelectorAll("[data-modal]").forEach(button => {
+  button.addEventListener("click", () => document.getElementById(button.dataset.modal).showModal());
+});
+document.querySelectorAll("[data-dismiss]").forEach(button => {
+  button.addEventListener("click", () => button.closest("dialog").close());
+});
+
+document.querySelector("[data-search]")?.addEventListener("input", event => {
+  const term = event.target.value.trim().toLowerCase();
+  const rows = document.querySelectorAll("[data-client]");
+  for (const row of rows) row.hidden = !row.dataset.client.toLowerCase().includes(term);
+  document.querySelector("[data-no-results]").hidden = !!document.querySelector("[data-client]:not([hidden])");
+});
+
+document.querySelector("[data-open-updates]")?.addEventListener("click", () => {
+  document.querySelectorAll("[data-update]").forEach(details => { details.open = true; });
+});
+
+const picker = document.querySelector("[data-route-select]");
+if (picker) {
+  function showRoute() {
+    document.querySelectorAll("[data-route]").forEach(route => {
+      route.hidden = route.dataset.route !== picker.value;
+    });
+  }
+  picker.addEventListener("change", showRoute);
+  window.addEventListener("pageshow", showRoute);
+  showRoute();
+}
+
+// Preserve separate ownership checks and timeouts for each management connection.
+document.querySelectorAll("form.check").forEach(form => {
+  const targets = form.querySelectorAll("[data-check-url]");
+  if (targets.length < 2) return;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    button.textContent = "Проверяем…";
+    let failed = false;
+    for (const target of targets) {
+      try {
+        const response = await fetch(target.dataset.checkUrl, {
+          method: "POST", mode: "same-origin", redirect: "error", body: new FormData(form),
+          headers: {Accept: "application/json"}
+        });
+        if (!response.ok || (await response.json()).status === "error") failed = true;
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) window.alert("Не все проверки завершились. Подробности доступны в подключениях клиента.");
+    location.reload();
+  });
+});
 
 const renameDialog=document.querySelector("#client-rename-dialog");
 document.querySelector("[data-open-router-rename-dialog]")?.addEventListener("click",()=>renameDialog?.showModal?.());

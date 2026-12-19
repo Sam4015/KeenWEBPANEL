@@ -1,9 +1,3 @@
-{% if peer %}{% include "panel/app_launcher.html" %}{% endif %}
-<section class="connection-card wg-card">
-  <div class="section-title"><h2>WireGuard</h2>
-    {% if peer %}<strong>{{ peer.state }}</strong>{% endif %}
-  </div>
-  {% if peer %}
     <div class="wg-values">
       <div><small>VPN IP в конфиге</small><strong>{{ peer.ip }}{% if wg_network %}/{{ wg_network.prefixlen }}{% endif %}</strong></div>
       <div><small>Peer на сервере</small><strong>{{ peer.registered|yesno:"Есть,Нет" }}</strong></div>
@@ -13,11 +7,14 @@
       <div><small>RCI{% if peer.rci %} · {% if peer.rci.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %}{% endif %} · {{ peer.rci.checked_at|date:"d.m.Y H:i"|default:"—" }}</small>
         <strong>{% if not peer.rci %}Не настроен{% elif peer.rci.status == "offline" %}RCI недоступен{% else %}{{ peer.rci.get_status_display }}{% endif %}</strong></div>
     </div>
-    <p class="muted">{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>
+    {% if not peer.handshake %}<p class="muted">{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>{% endif %}
     <div class="wg-actions">
-      <form method="post" action="{% url 'wg_action' router.pk 'download' %}">{% csrf_token %}<button class="primary">Скачать WireGuard-конфиг</button></form>
+      {% if peer.handshake or routes or not peer.enabled %}{% include "panel/download.html" %}{% endif %}
       <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>
       <a class="secondary button-link" href="{% url 'wg_rci' router.pk %}">Настроить RCI</a>
+    </div>
+    <details class="action-fold"><summary>Управление туннелем</summary>
+    <div class="wg-actions">
       {% if peer.enabled %}
         <form method="post" action="{% url 'wg_action' router.pk 'disable' %}" onsubmit="return confirm('Отключить туннель?')">{% csrf_token %}<button class="secondary" name="confirm" value="disable">Отключить</button></form>
       {% else %}
@@ -26,6 +23,7 @@
       <form method="post" action="{% url 'wg_action' router.pk 'rotate' %}" onsubmit="return confirm('Отозвать ключ? Потребуется импорт нового файла.')">{% csrf_token %}<button class="secondary" name="confirm" value="rotate">Перевыпустить</button></form>
       <form method="post" action="{% url 'wg_action' router.pk 'delete' %}" onsubmit="return confirm('Отозвать ключ и удалить настройки RCI и приложений WireGuard?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить WireGuard</button></form>
     </div>
+    </details>
     <details class="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
       <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>
       <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Проверка каждые две минуты. Ручные правила сохраняются.</p>
@@ -49,8 +47,3 @@
         <a class="client-manage" href="{% url 'wg_rci' router.pk %}">Настроить HTTPS RCI для управления правилами</a>
       {% endif %}
     </details>
-  {% elif wg_available %}
-    <p class="muted">Для подключения через NAT достаточно штатного клиента WireGuard на роутере.</p>
-    <form method="post" action="{% url 'wg_action' router.pk 'create' %}">{% csrf_token %}<button class="primary">Создать подключение WireGuard</button></form>
-  {% endif %}
-</section>

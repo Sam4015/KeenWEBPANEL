@@ -1,3 +1,15 @@
 {% extends "panel/base.html" %}
 {% block title %}Настройки{% endblock %}
-{% block content %}<section class="page-head"><div><div class="eyebrow">УЧЁТНАЯ ЗАПИСЬ</div><h1>Настройки</h1><p class="muted">Управление безопасностью входа.</p></div></section><article class="settings-card"><div><strong>Пароль</strong><p class="muted">Меняйте пароль для защиты доступа к панели.</p></div><a class="button-link secondary" href="{% url 'change_password' %}">Изменить пароль</a></article><form method="post" action="{% url 'logout' %}" class="logout-form">{% csrf_token %}<button class="secondary">Выйти из аккаунта</button></form>{% endblock %}
+{% block crumb %}Настройки{% endblock %}
+{% block content %}
+<section class="narrow">
+  <header class="page-head"><h1>Настройки</h1></header>
+  <div class="card hero"><div class="row"><span class="symbol">{{ user.username|first|upper }}</span><div><h2>{{ user.username }}</h2><small>Учётная запись</small></div></div></div>
+  <div class="card actions">
+    <a href="{% url 'change_password' %}"><svg><use href="#i-lock"/></svg>Изменить пароль</a>
+    <a href="{% url 'panels' %}"><svg><use href="#i-addapp"/></svg>Панели и домены</a>
+    <button data-theme-toggle type="button"><svg><use href="#i-theme"/></svg>Сменить тему</button>
+    <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="danger-text"><svg><use href="#i-power"/></svg>Выйти из аккаунта</button></form>
+  </div>
+</section>
+{% endblock %}

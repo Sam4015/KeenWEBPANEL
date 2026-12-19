@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from django import forms
 from django.conf import settings
 from . import wg_views, wireguard
+from .client_summary import client_summary, connection_state, latest
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
@@ -66,35 +67,15 @@ def overview(request):
     firmware_counts = Counter()
     uptime_counts = Counter()
     model_counts = Counter()
-    router_states = {}
-    colors = ["#78ba3c", "#e45c65", "#a4adbb", "#4bbfae", "#55a2d8", "#ffb92e", "#f18a43", "#8a72d6"]
+    colors = ["#168966", "#dc5763", "#94a5bc", "#1979c9", "#8a68d4", "#e59739", "#3ea3b6", "#bc6479"]
 
     for router in routers:
         connections = list(router.connections.all())
-        statuses = [connection.status for connection in connections]
-        if Connection.Status.ONLINE in statuses:
-            state = "Онлайн"
-        elif statuses and all(status == Connection.Status.OFFLINE for status in statuses):
-            state = "Офлайн"
-        else:
-            state = "Неизвестно"
-        router_states[router.pk] = state
+        state = connection_state(connections).label
         status_counts[state] += 1
-
-        firmware_connections = [connection for connection in connections if connection.firmware]
-        latest_firmware = max(
-            firmware_connections,
-            key=lambda connection: (connection.firmware_at is not None, connection.firmware_at.timestamp() if connection.firmware_at else 0),
-            default=None,
-        )
+        latest_firmware = latest(connections, "firmware", "firmware_at")
         firmware_counts[latest_firmware.firmware if latest_firmware else "Неизвестно"] += 1
-
-        diagnostic_connections = [connection for connection in connections if connection.diagnostics_at]
-        latest_diagnostic = max(
-            diagnostic_connections,
-            key=lambda connection: connection.diagnostics_at.timestamp(),
-            default=None,
-        )
+        latest_diagnostic = latest(connections, "uptime_seconds", "diagnostics_at")
         if latest_diagnostic and latest_diagnostic.uptime_seconds is not None:
             uptime = latest_diagnostic.uptime_seconds
             if uptime < 86400:
@@ -109,22 +90,15 @@ def overview(request):
             uptime_label = "Неизвестно"
         uptime_counts[uptime_label] += 1
 
-        model_connections = [connection for connection in connections if connection.device_model]
-        latest_model_connection = max(
-            model_connections,
-            key=lambda connection: (
-                connection.checked_at is not None,
-                connection.checked_at.timestamp() if connection.checked_at else 0,
-            ),
-            default=None,
-        )
+        latest_model_connection = latest(connections, "device_model", "checked_at")
         model = latest_model_connection.device_model if latest_model_connection else ""
         model_counts[model or "Неизвестно"] += 1
 
     def chart(title, counts, order=None):
         entries = []
         for label, count in (order if order is not None else sorted(counts.items(), key=lambda item: (-item[1], item[0]))):
-            entries.append({"label": label, "count": count, "color": colors[len(entries) % len(colors)]})
+            index = len(entries) + (0 if title == "Статус клиентов" else 3)
+            entries.append({"label": label, "count": count, "color": colors[index % len(colors)]})
         total = sum(item["count"] for item in entries)
         stops = []
         start = 0.0
@@ -154,6 +128,9 @@ def overview(request):
     return render(request, "panel/overview.html", {
         "router_count": len(routers),
         "active_count": status_counts["Онлайн"],
+        "offline_count": status_counts["Офлайн"],
+        "unknown_count": status_counts["Неизвестно"],
+        "charts": [status_chart, firmware_chart, uptime_chart, model_chart],
         "status_chart": status_chart,
         "firmware_chart": firmware_chart,
         "uptime_chart": uptime_chart,
@@ -174,75 +151,34 @@ def clients(request):
     for panel in PanelLink.objects.filter(owner=request.user, router__in=routers).select_related("router"):
         client_panels.setdefault(panel.router_id, []).append(panel)
 
-    clients = []
-    firmware_updates = []
-    status_labels = {
-        Connection.Status.ONLINE: "Онлайн",
-        Connection.Status.OFFLINE: "Офлайн",
-        Connection.Status.UNKNOWN: "Неизвестно",
-    }
-    for router in routers:
-        connections = list(router.connections.all())
-        model_connections = [connection for connection in connections if connection.device_model]
-        latest_model_connection = max(
-            model_connections,
-            key=lambda connection: (
-                connection.checked_at is not None,
-                connection.checked_at.timestamp() if connection.checked_at else 0,
-            ),
-            default=None,
-        )
-        firmware_updates.extend(
-            {"router": router, "connection": connection}
-            for connection in connections
-            if connection.firmware_update_available
-        )
-        statuses = {connection.status for connection in connections}
-        if Connection.Status.ONLINE in statuses:
-            status = Connection.Status.ONLINE
-        elif statuses and statuses == {Connection.Status.OFFLINE}:
-            status = Connection.Status.OFFLINE
-        else:
-            status = Connection.Status.UNKNOWN
-        clients.append({
-            "router": router,
-            "device_model": latest_model_connection.device_model if latest_model_connection else "",
-            "connections": connections,
-            "panels": client_panels.get(router.pk, []),
-            "status": status,
-            "status_label": status_labels[status],
-        })
+    clients = [client_summary(router, client_panels.get(router.pk, [])) for router in routers]
     return render(request, "panel/clients.html", {
-        "clients": clients,
-        "firmware_updates": firmware_updates,
+        "clients": clients, "update_count": sum(bool(item["updates"]) for item in clients),
     })
 
 
 @must_rotate
 def router_detail(request, pk):
-    router = get_object_or_404(Router.objects.prefetch_related("connections"), owner=request.user, pk=pk)
-    panels = PanelLink.objects.filter(owner=request.user, router=router).order_by("kind", "domain")
-    primary_connection = router.connections.order_by("pk").first()
-    model_connections = [connection for connection in router.connections.all() if connection.device_model]
-    latest_model_connection = max(
-        model_connections,
-        key=lambda connection: (
-            connection.checked_at is not None,
-            connection.checked_at.timestamp() if connection.checked_at else 0,
-        ),
-        default=None,
-    )
+    router = get_object_or_404(
+        Router.objects.select_related("wg", "wireguardlease").prefetch_related("connections", "wg__apps"),
+        owner=request.user, pk=pk)
+    panels = list(PanelLink.objects.filter(owner=request.user, router=router).order_by("kind", "name", "pk"))
+    info = client_summary(router, panels)
+    connections = info["connections"]
+    chosen = request.GET.get("interfaces")
+    if chosen:
+        info["interfaces"] = next((c for c in connections if str(c.pk) == chosen), info["interfaces"])
+    source = info["interfaces"]
+    info["active_interfaces"] = sum(row.get("status_key") == "online" for row in source.interface_items) if source else 0
+    info["setup_wg"] = request.GET.get("setup") == "wg"
     try:
         wg_network = wireguard.network() if settings.WG_ENDPOINT else None
     except wireguard.HubError:
         wg_network = None
     return render(request, "panel/router.html", {
         "wg_network": wg_network,
-        "router": router,
-        "panels": panels,
-        "wg_available": bool(settings.WG_ENDPOINT),
-        "client_title": primary_connection.name if primary_connection else router.name,
-        "device_model": latest_model_connection.device_model if latest_model_connection else "",
+        **info,
+        "client_title": connections[0].name if connections else router.name,
     })
 
 
@@ -282,7 +218,9 @@ def router_rename(request, pk):
 @must_rotate
 def panel_access_add(request, pk):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
-    form = PanelAccessForm(request.POST or None)
+    form = PanelAccessForm(request.POST or None, initial={
+        "kind": PanelLink.Kind.EXTRA if request.GET.get("kind") == "extra" else PanelLink.Kind.ROUTER,
+    })
     if request.method == "POST" and form.is_valid():
         access = form.save(commit=False)
         access.owner = request.user
@@ -332,10 +270,28 @@ def router_add(request):
     # The object-creation dialog creates a client router and its first RCI
     # connection together. The legacy RouterForm path remains available for
     # existing integrations that only submit a router name/domain.
-    if "endpoint" in request.POST:
+    via = request.POST.get("via")
+    if via == "wg":
+        if not settings.WG_ENDPOINT:
+            messages.error(request, "WireGuard на сервере не настроен.")
+            return redirect("routers")
+        name = RouterNameForm(request.POST)
+        if not name.is_valid():
+            return render(request, "panel/routers.html", {
+                "wg_name_error": name["name"].errors, "client_create_auto_open": True,
+                "client_create_form": ClientCreateForm(initial={"method": "direct"}, auto_id="new_%s"),
+            })
+        router = Router.objects.create(owner=request.user, name=name.cleaned_data["name"])
+        try:
+            wireguard.synchronize(router, "create")
+        except wireguard.HubError as exc:
+            messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
+        return redirect(reverse("router", args=[router.pk]) + "?setup=wg")
+
+    if "endpoint" in request.POST or via == "https":
         data = request.POST.copy()
         data["method"] = Connection.Method.DIRECT
-        form = ClientCreateForm(data)
+        form = ClientCreateForm(data, auto_id="new_%s")
         if form.is_valid():
             with transaction.atomic():
                 connection = form.save(commit=False)
@@ -343,7 +299,7 @@ def router_add(request):
                 connection.router = router
                 connection.save()
                 host = (urlsplit(connection.endpoint).hostname or "").encode("idna").decode("ascii").lower()
-                if ROUTER_DOMAIN_RE.fullmatch(host):
+                if ROUTER_DOMAIN_RE.fullmatch(host) and urlsplit(connection.endpoint).port in (None, 443):
                     PanelLink.objects.create(
                         owner=request.user,
                         router=router,
@@ -444,7 +400,10 @@ def router_domain(request, pk):
 @must_rotate
 def connection_add(request, pk):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
-    form = ConnectionForm(request.POST or None)
+    form = ConnectionForm(request.POST or None, initial={"name": router.name, "method": Connection.Method.DIRECT})
+    if request.GET.get("via") == "https":
+        form.fields["method"].disabled = True
+        form.fields["method"].widget = forms.HiddenInput()
     if request.method == "POST" and form.is_valid():
         connection = form.save(commit=False)
         connection.router = router
@@ -488,10 +447,14 @@ def connection_check(request, pk, connection_pk):
         connection.checked_at = timezone.now()
         connection.diagnostic_message = "Проверка не завершена. Повторите попытку и проверьте доступ к веб-интерфейсу."
         connection.save(update_fields=["checked_at", "diagnostic_message"])
+        if request.headers.get("Accept") == "application/json":
+            return JsonResponse({"status": "error"})
         messages.error(request, f"Не удалось обновить данные подключения «{connection.name}». Проверьте адрес и авторизацию.")
         if request.POST.get("return_to") == "clients":
             return redirect("clients")
         return redirect("router", pk=pk)
+    if request.headers.get("Accept") == "application/json":
+        return JsonResponse({"status": connection.status})
     if connection.status == Connection.Status.ONLINE:
         messages.success(request, f"Данные роутера «{connection.name}» и время работы обновлены.")
     else:
@@ -653,10 +616,15 @@ def router_reboot(request, pk, connection_pk):
 @must_rotate
 def panels_edit(request):
     current = {}
-    for item in PanelLink.objects.filter(owner=request.user):
+    for item in PanelLink.objects.filter(owner=request.user, router__isnull=True):
         current[item.kind] = item.domain
         current[f"{item.kind}_link"] = item.router_id
     form = PanelForm(request.POST or None, initial=current, user=request.user)
+    # Standalone domain settings must never overwrite a client's named links.
+    # Older callers may still submit explicit router_link and extra_link values.
+    if not any(request.POST.get(key) for key in ("router_link", "extra_link")):
+        for key in ("router_link", "extra_link"):
+            form.fields[key].widget = forms.HiddenInput()
     if request.method == "POST" and form.is_valid():
         for kind in ("router", "extra"):
             domain = form.cleaned_data[kind]
@@ -672,7 +640,7 @@ def panels_edit(request):
             else:
                 PanelLink.objects.filter(owner=request.user, kind=kind, router=linked_router).delete()
         return redirect("panels")
-    return render(request, "panel/form.html", {"title": "Адреса панелей", "form": form})
+    return render(request, "panel/form.html", {"title": "Отдельные домены", "form": form})
 
 
 @must_rotate

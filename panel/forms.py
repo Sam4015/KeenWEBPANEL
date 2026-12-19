@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from django import forms
 from django.contrib.auth.forms import PasswordChangeForm
 
@@ -117,7 +119,7 @@ class ConnectionForm(forms.ModelForm):
         model = Connection
         fields = ["name", "method", "endpoint", "auth_method", "username", "password"]
         labels = {
-            "endpoint": "CrazeDNS-адрес роутера",
+            "endpoint": "HTTPS-адрес роутера",
             "auth_method": "Авторизация RCI",
             "username": "Логин Keenetic",
             "password": "Пароль или токен доступа",
@@ -130,6 +132,12 @@ class ConnectionForm(forms.ModelForm):
 
     def clean_endpoint(self):
         endpoint = self.cleaned_data["endpoint"].rstrip("/")
+        try:
+            url = urlsplit(endpoint)
+            if url.username is not None or url.port == 0:
+                raise ValueError
+        except ValueError:
+            raise forms.ValidationError("Проверьте адрес и порт. Логин и пароль вводятся отдельно.") from None
         if not endpoint.startswith("https://"):
             raise forms.ValidationError("Для CrazeDNS используйте HTTPS.")
         return endpoint
@@ -146,15 +154,32 @@ class ConnectionForm(forms.ModelForm):
 
 class ClientCreateForm(ConnectionForm):
     class Meta(ConnectionForm.Meta):
-        fields = ["name", "method", "endpoint", "username", "password"]
+        fields = ["name", "method", "endpoint", "auth_method", "username", "password"]
         help_texts = {}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        if not self.instance.pk:
-            self.instance.auth_method = Connection.AuthMethod.DIGEST
+        if self.is_bound and "auth_method" not in self.data:
+            self.data = self.data.copy()
+            self.data["auth_method"] = Connection.AuthMethod.DIGEST
+        self.fields["method"].widget = forms.HiddenInput()
+        self.fields["name"].label = "Имя клиента"
+        self.fields["endpoint"].label = "Адрес роутера"
+        self.fields["endpoint"].widget.attrs["placeholder"] = "https://router.keenetic.pro"
+        self.fields["auth_method"].label = "Способ входа"
+        self.fields["auth_method"].choices = [("digest", "Пароль Keenetic"), ("token", "Токен доступа")]
         for field in ("endpoint", "username", "password"):
             self.fields[field].help_text = ""
+
+    def clean(self):
+        data = super().clean()
+        if data.get("auth_method") == "token":
+            if not data.get("password"):
+                self.add_error("password", "Введите токен доступа.")
+            data["username"] = ""
+        elif not data.get("username") and "username" not in self.errors:
+            self.add_error("username", "Введите логин Keenetic.")
+        return data
 
 
 class PanelForm(forms.Form):

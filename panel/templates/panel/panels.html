@@ -1,19 +1,44 @@
 {% extends "panel/base.html" %}
-{% block title %}Панели{% endblock %}
-{% block content %}<section class="page-head"><div><div class="eyebrow">ССЫЛКИ И ДОСТУП</div><h1>Панели</h1><p class="muted">Веб-приложения роутеров и домены панелей.</p></div><a class="primary button-link" href="{% url 'panels_edit' %}">Редактировать домены</a></section>
+{% block title %}Панели и домены{% endblock %}
+{% block crumb %}Панели и домены{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'settings' %}">← Настройки</a>
+<header class="page-head">
+  <h1>Панели и домены</h1>
+  <a class="secondary" href="{% url 'panels_edit' %}">Отдельные домены <svg><use href="#i-edit"/></svg></a>
+</header>
 {% if apps %}
-<section class="connection-card wg-card" data-app-status-url="{% url 'all_app_statuses' %}">
+<section class="card wg-card" data-app-status-url="{% url 'all_app_statuses' %}">
   <h2>Приложения через WireGuard</h2>
   <small data-health-notice hidden>Не удалось обновить статусы. Показаны последние данные.</small>
   {% for app in apps %}
   <div class="wg-app">
-    <div><strong>{{ app.name }}</strong> · {{ app.port }}
-      <small><a class="client-manage" href="{% url 'router' app.peer.router_id %}">{{ app.peer.router.name }}</a> · {{ app.get_login_mode_display }}</small>
-      {% include "panel/wg_status.html" %}
+    <div class="row">
+      {% include "panel/app_icon.html" with kind=app.icon_kind %}
+      <div>
+        <strong>{{ app.name }}</strong> · {{ app.port }}
+        <small><a href="{% url 'router' app.peer.router_id %}">{{ app.peer.router.name }}</a> · {{ app.get_login_mode_display }}</small>
+        {% include "panel/wg_status.html" %}
+      </div>
     </div>
     {% include "panel/wg_login.html" %}
   </div>
   {% endfor %}
 </section>
 {% endif %}
-<div class="grid">{% for panel in panels %}<article class="panel-card"><div class="panel-symbol">↗</div><div class="panel-info"><strong><a href="https://{{ panel.domain }}/" rel="noreferrer">{{ panel.domain }}</a></strong><p class="muted">{{ panel.get_kind_display }}</p></div><div><small>Владелец</small><strong>{{ panel.owner.username }}</strong></div><div><small>Связь</small><strong>{{ panel.router.name|default:"Самостоятельная панель" }}</strong></div><span class="status-text {{ panel.status }}">{{ panel.get_status_display }}</span></article>{% empty %}{% if not apps %}<div class="empty-state"><h3>Панелей пока нет</h3><p>Добавьте домен веб-интерфейса роутера или дополнительной панели.</p><a class="primary button-link" href="{% url 'panels_edit' %}">Добавить домены</a></div>{% endif %}{% endfor %}</div>{% endblock %}
+<div class="grid">
+  {% for panel in panels %}
+  <article class="panel-card">
+    <span class="symbol"><svg><use href="#i-globe"/></svg></span>
+    <div class="panel-info">
+      <a href="https://{{ panel.domain }}/" target="_blank" rel="noopener noreferrer">{{ panel.domain }} <svg><use href="#i-open"/></svg></a>
+      <small>{{ panel.name|default:panel.get_kind_display }} · {{ panel.router.name|default:"Отдельная панель" }}</small>
+      <small><i class="status-led {{ panel.status }}"></i>{{ panel.get_status_display }} {{ panel.checked_at|date:"d.m H:i" }}</small>
+    </div>
+    {% if panel.router_id %}<a class="square" aria-label="Изменить {{ panel.domain }}" href="{% url 'panel_access_edit' panel.router_id panel.pk %}"><svg><use href="#i-edit"/></svg></a>{% endif %}
+  </article>
+  {% empty %}
+    {% if not apps %}<div class="empty-state"><h3>Панелей пока нет</h3><p>Добавьте приложение в карточке клиента или укажите отдельный домен.</p></div>{% endif %}
+  {% endfor %}
+</div>
+{% endblock %}

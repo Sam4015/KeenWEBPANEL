@@ -1,0 +1,13 @@
+<button class="square" type="button" aria-label="Настройки {{ app.name }}" data-modal="app-{{ app.pk }}"><svg><use href="#i-more"/></svg></button>
+<dialog class="app-options" id="app-{{ app.pk }}" aria-label="Настройки {{ app.name }}">
+  <div class="between"><h2>{{ app.name }}</h2><button class="square" aria-label="Закрыть" data-dismiss>×</button></div>
+  <p>{{ app.scheme }}://{{ app.lan_ip|default:peer.ip }}:{{ app.port }}</p>
+  <small>WireGuard · {{ app.get_login_mode_display }}</small>
+  <small data-full-time>{% if app.checked_at %}Проверено {{ app.checked_at|date:"d.m.Y H:i:s" }}{% endif %}</small>
+  <div class="wg-actions">
+    <a class="secondary" href="{% url 'wg_app_edit' router.pk app.pk %}">Изменить</a>
+    <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return confirm('Удалить приложение и закрыть доступ?')">
+      {% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить</button>
+    </form>
+  </div>
+</dialog>

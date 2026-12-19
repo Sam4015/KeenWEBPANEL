@@ -66,7 +66,9 @@ class HealthTests(TestCase):
         rci = Connection.objects.create(wg_peer=self.peer, router=self.peer.router, method="vpn", name="WG")
         direct = Connection.objects.create(router=self.peer.router, method="direct", name="Direct")
         url = lambda c: self.path + f"connections/{c.pk}/check/"
-        self.assertContains(self.client.get(self.path, secure=True), "Проверить сейчас", count=2)
+        page = self.client.get(self.path, secure=True)
+        self.assertContains(page, "Проверить сейчас", count=1)
+        self.assertContains(page, "data-check-url=", count=2)
         with patch("panel.wg_views.enqueue_checks") as enqueue, patch(
                 "panel.urls.refresh_connection", side_effect=OSError()) as refresh:
             self.assertEqual(self.client.post(url(rci), secure=True).status_code, 302)

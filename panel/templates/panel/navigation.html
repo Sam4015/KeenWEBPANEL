@@ -1,0 +1,8 @@
+{% with page=request.resolver_match.url_name %}
+<nav class="{{ nav_class }}" aria-label="Основная навигация">
+  <button type="button" data-open-client-dialog><svg><use href="#i-plus"/></svg>Добавить объект</button>
+  <a href="{% url 'overview' %}"{% if page == 'overview' %} aria-current="page"{% endif %}><svg><use href="#i-home"/></svg>Обзор</a>
+  <a href="{% url 'clients' %}"{% if page == 'clients' or '/routers/' in request.path and page != 'routers' %} aria-current="page"{% endif %}><svg><use href="#i-people"/></svg>Клиенты</a>
+  <a href="{% url 'settings' %}"{% if page == 'settings' or page == 'change_password' or '/panels/' in request.path and not '/routers/' in request.path %} aria-current="page"{% endif %}><svg><use href="#i-settings"/></svg>Настройки</a>
+</nav>
+{% endwith %}

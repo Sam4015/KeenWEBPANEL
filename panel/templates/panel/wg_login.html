@@ -5,7 +5,7 @@
   <button type="submit" class="{% if compact %}client-panel-link{% else %}primary{% endif %}"
           aria-label="Войти в {{ app.name }} через WireGuard, порт {{ app.port }} (новая вкладка)"
           {% if problem %}disabled aria-describedby="reason-{{ app.pk }}"{% endif %}>
-    {% if compact %}<span class="client-panel-link-label">{{ app.name }} · {{ app.port }}</span>{% elif shortcut %}Открыть{% else %}Войти в панель{% endif %} <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M4 3h9v9"/></svg>
+    {% if hero %}Открыть Keenetic{% elif compact %}<span class="client-panel-link-label">{{ app.name }} · {{ app.port }}</span>{% elif shortcut %}Открыть{% else %}Войти в панель{% endif %} <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M4 3h9v9"/></svg>
   </button>
   {% if problem %}<small id="reason-{{ app.pk }}">{{ problem }}</small>{% endif %}
 </form>

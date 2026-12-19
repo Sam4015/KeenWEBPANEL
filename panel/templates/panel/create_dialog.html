@@ -1,0 +1,47 @@
+<dialog id="client-create-dialog" aria-labelledby="create-title" data-auto-open="{{ client_create_auto_open|yesno:'true,false' }}">
+  <div class="between"><h2 id="create-title">Новый клиент</h2>
+    <button class="square" type="button" aria-label="Закрыть" data-close-client-dialog data-return-to-overview="{% url 'overview' %}"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <form method="post" action="{% url 'router_add' %}" class="client-create-form" data-create{% if form.errors and form.endpoint %} data-retry{% endif %}>
+    {% csrf_token %}
+    {% if form.craze_domain %}
+      {{ form.as_p }}<button class="primary wide">Создать клиента</button>
+    {% else %}
+    {{ form.non_field_errors }}
+    <div data-first>
+      <label for="{{ form.name.id_for_label }}">Имя клиента</label>
+      {{ form.name }}{{ form.name.errors }}{{ wg_name_error }}
+      <fieldset><legend>Как подключить роутер?</legend>
+        {% if wg_available %}
+        <label class="choice">
+          <span class="row"><span class="symbol"><svg><use href="#i-lock"/></svg></span><span class="grow">WireGuard<small>Через VPN-туннель</small></span><input type="radio" name="via" value="wg"{% if not form.errors %} checked{% endif %}></span>
+          <small>Для локальных приложений и роутеров без публичного адреса. Потребуется импортировать файл на роутере.</small>
+        </label>
+        {% endif %}
+        <label class="choice">
+          <span class="row"><span class="symbol teal"><svg><use href="#i-globe"/></svg></span><span class="grow">По адресу HTTPS<small>KeenDNS, CrazeDNS или свой домен</small></span><input type="radio" name="via" value="https"{% if not wg_available or form.errors %} checked{% endif %}></span>
+          <small>Если веб-интерфейс роутера уже доступен с сервера по HTTPS.</small>
+        </label>
+      </fieldset>
+      <button class="primary wide" type="button" data-next>Продолжить <svg><use href="#i-right"/></svg></button>
+      <small class="centered">Второй способ можно добавить позже в карточке клиента.</small>
+    </div>
+    <div data-second hidden>
+      <button type="button" class="back-link" data-prev>← Изменить способ</button>
+      <h3 data-setup-title></h3>
+      <div data-wg-intro>
+        <p>Панель создаст клиента и подключение WireGuard. В карточке скачайте конфигурацию, импортируйте её на роутер и включите туннель.</p>
+        <p>После подключения настройте управление роутером через RCI.</p>
+      </div>
+      <fieldset data-https-fields disabled>
+        {{ form.method }}
+        <p>{{ form.endpoint.label_tag }}{{ form.endpoint }}{{ form.endpoint.errors }}</p>
+        <p>{{ form.auth_method.label_tag }}{{ form.auth_method }}{{ form.auth_method.errors }}</p>
+        <p data-login>{{ form.username.label_tag }}{{ form.username }}{{ form.username.errors }}</p>
+        <p>{{ form.password.label_tag }}{{ form.password }}{{ form.password.errors }}</p>
+      </fieldset>
+      <button class="primary wide" type="submit">Создать клиента</button>
+    </div>
+    {% endif %}
+  </form>
+</dialog>

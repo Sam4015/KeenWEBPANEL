@@ -105,6 +105,11 @@ def action(request, pk, operation):
     try:
         if operation in {"download", "refresh"}:
             public = synchronize()
+            if operation == "refresh":
+                peer = get_object_or_404(WireGuardPeer, router=router)
+                enqueue_checks(peer.pk)
+                if request.headers.get("Accept") == "application/json":
+                    return JsonResponse({"status": "refreshed"})
             if operation == "download":
                 peer = get_object_or_404(WireGuardPeer, router=router)
                 response = HttpResponse(client_config(peer, public), content_type="application/octet-stream")

@@ -12,6 +12,7 @@
   <a href="?preset=awg">{% include "panel/app_icon.html" with kind="awg" %}<span>AWG Manager<small>Управление AmneziaWG</small></span></a>
   <a href="?preset=hydra">{% include "panel/app_icon.html" with kind="hydra" %}<span>HydraRoute<small>Маршрутизация трафика</small></span></a>
   <a href="?preset=custom">{% include "panel/app_icon.html" with kind="custom" %}<span>Другое приложение<small>Указать свой порт и способ входа</small></span></a>
+  <a href="{% url 'panel_access_add' peer.router_id %}?kind=extra"><span class="symbol"><svg><use href="#i-globe"/></svg></span><span>По ссылке HTTPS<small>Открывать домен в новой вкладке</small></span></a>
 </div>
 {% endif %}
 {% if form.port_defaults %}

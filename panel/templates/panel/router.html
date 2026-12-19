@@ -1,49 +1,123 @@
 {% extends "panel/base.html" %}
 {% block title %}{{ client_title }}{% endblock %}
+{% block crumb %}Карточка клиента{% endblock %}
 {% block content %}
-<a class="back-link" href="{% url 'clients' %}">← Клиенты</a>
-<section class="page-head router-heading"><div><div class="eyebrow">РОУТЕР КЛИЕНТА</div><h1>{{ client_title }}</h1>{% if device_model %}<p class="muted">{{ device_model }} · Получена от роутера</p>{% endif %}</div><button class="secondary button-link" type="button" data-open-router-rename-dialog aria-label="Изменить название"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m15 5 4 4M4 20l5-1L21 7a2.83 2.83 0 0 0-4-4L5 15z"/></svg><span>Изменить название</span></button></section>
-<dialog class="client-rename-dialog" id="client-rename-dialog" aria-labelledby="client-rename-title">
-  <div class="client-dialog-head"><h2 id="client-rename-title">Название клиента</h2><button class="dialog-close" type="button" aria-label="Закрыть окно" data-close-router-rename-dialog>×</button></div>
-  <form method="post" action="{% url 'router_rename' router.pk %}" class="form-card client-rename-form">{% csrf_token %}<label for="client-name-input">Название клиента</label><input id="client-name-input" name="name" type="text" value="{{ client_title }}" maxlength="100" required autocomplete="off"><div class="client-dialog-actions"><button class="secondary" type="button" data-close-router-rename-dialog>Отмена</button><button class="primary" type="submit">Сохранить</button></div></form>
-</dialog>
-{% if wg_available or router.wg %}
-  {% include "panel/wireguard.html" with peer=router.wg %}
-{% endif %}
-<section>
-  <div class="section-title"><h2>Диагностика подключений</h2><span class="muted">Автопроверка каждые 180 минут{% if router.wg %} · RCI WireGuard каждые 2 минуты{% endif %}</span></div>
-  <div class="grid router-connections-grid">
-    {% for c in router.connections.all %}
-    <article class="connection-card">
-      <div class="connection"><span class="status-led {{ c.status }}"></span><div class="connection-main"><h3>{{ c.name }}</h3><small>{% if c.wg_peer_id %}WireGuard{% else %}{{ c.get_method_display }}{% endif %} · {{ c.get_status_display }}</small><small>{{ c.diagnostic_message|default:"Данные пока не получены" }}</small></div><div class="connection-actions"><form method="post" action="{% url 'connection_check' router.pk c.pk %}">{% csrf_token %}<button class="diagnostic-check-button" type="submit">Проверить сейчас</button></form><form method="post" action="{% url 'router_reboot' router.pk c.pk %}" onsubmit="return confirm('Перезагрузить роутер через подключение «{{ c.name|escapejs }}»? Связь прервётся на время перезапуска.')">{% csrf_token %}<button class="router-reboot-button" type="submit" name="confirm" value="reboot">↻ Перезагрузить</button></form><a class="client-manage" href="{% url 'connection_edit' router.pk c.pk %}">Настроить</a></div></div>
-      <div class="detail-grid">
-        <div><small>Модель</small><strong>{% if c.device_model %}{{ c.device_model }}{% else %}Неизвестно{% endif %}</strong><small>{% if c.device_model %}Получена от роутера{% else %}Появится после проверки подключения{% endif %}</small></div>
-        <div class="detail-firmware"><strong>KeeneticOS {{ c.firmware|default:"Неизвестно" }}</strong><small>{% if c.firmware %}{% if c.firmware_current %}Текущая версия{% else %}Последняя известная{% endif %}{% if c.firmware_at %} · {{ c.firmware_at|date:"d.m.Y H:i" }}{% endif %}{% else %}Версия ещё не получена{% endif %}</small>
-          {% if c.firmware_update_available %}
-          <form method="post" action="{% url 'firmware_update' router.pk c.pk %}" onsubmit="return confirm('Установить найденное обновление KeeneticOS? Роутер автоматически перезагрузится и временно потеряет связь.')">{% csrf_token %}<input type="hidden" name="return_to" value="router"><button class="firmware-check-button" type="submit" name="confirm" value="update">Установить KeeneticOS {{ c.firmware_update_version|default:"обновление" }}</button></form>
-          {% else %}
-          <form method="post" action="{% url 'firmware_check' router.pk c.pk %}">{% csrf_token %}<input type="hidden" name="return_to" value="router"><button class="firmware-check-button" type="submit">Проверить наличие обновлений</button></form>
-          {% endif %}
-          {% include "panel/firmware_update_status.html" with connection=c %}
-        </div>
-        <div><small>Время работы с перезагрузки</small><strong>{{ c.uptime_display }}</strong><small>{% if c.diagnostics_at %}Проверено {{ c.diagnostics_at|date:"d.m.Y H:i" }}{% else %}Время ещё не получено{% endif %}</small></div>
-      </div>
-    </article>
-    <article class="connection-card router-interface-card">
-      <div class="router-interfaces" data-interface-panel data-save-order-url="{% url 'interface_order' router.pk c.pk %}" data-save-interface-visibility-url="{% url 'interface_visibility' router.pk c.pk %}">
-        <div class="router-interfaces-header"><strong>Сетевые интерфейсы</strong><span class="interface-connection-label">{{ c.name }}</span><small>{% if c.interfaces_data %}<span class="interface-count">{{ c.interfaces_data|length }}</span>{% else %}Данные не получены{% endif %}</small>
-          {% if c.interface_groups %}<div class="interface-tool-buttons"><button class="interface-filter-toggle" type="button" data-hide-inactive-toggle aria-pressed="{{ c.hide_inactive_interfaces|yesno:'true,false' }}">{% if c.hide_inactive_interfaces %}Показать все{% else %}Скрыть неактивные{% endif %}</button><button class="interface-filter-toggle" type="button" data-interface-type-filter-toggle aria-controls="interface-type-filter-{{ c.pk }}" aria-expanded="false">Фильтр интерфейсов</button></div>{% endif %}
-        </div>
-        {% if c.interface_groups %}
-        <div class="diagnostic-interface-tools"><small class="interface-order-status" data-interface-order-status aria-live="polite">Перетаскивайте строки, чтобы изменить порядок</small></div>
-        <div class="interface-type-filter" id="interface-type-filter-{{ c.pk }}" data-interface-type-filter hidden><strong>Показывать группы интерфейсов</strong>{% for group in c.interface_groups %}<label><input type="checkbox" data-interface-visibility-toggle value="{{ group.name }}" {% if group.name not in c.hidden_interface_groups %}checked{% endif %}>{{ group.name }}</label>{% endfor %}</div>
-        {% endif %}
-        <div class="interface-groups-list">{% include "panel/interface_groups.html" with interfaces=c.interface_items hidden_groups=c.hidden_interface_groups %}</div>
-      </div>
-    </article>
-    {% empty %}<div class="empty-state"><h3>Подключений пока нет</h3><p>Добавьте подключение, чтобы панель могла проверять роутер и его KeeneticOS.</p><a class="primary button-link" href="{% url 'connection_add' router.pk %}">Добавить подключение</a></div>{% endfor %}
+<div class="client-page"{% if peer %} data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
+  <div class="between back-row">
+    <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
+    <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название или удалить клиента"><svg><use href="#i-more"/></svg></button>
   </div>
-</section>
-<section class="router-panels"><div class="section-title"><h2>Адреса панелей</h2><a class="secondary button-link" href="{% url 'panel_access_add' router.pk %}">＋ Добавить адрес</a></div><div class="grid">{% for panel in panels %}<article class="panel-card"><div class="panel-info">{% if panel.name and panel.name != panel.get_kind_display %}<strong>{{ panel.name }}</strong>{% endif %}<strong><a href="https://{{ panel.domain }}/" target="_blank" rel="noopener noreferrer">{{ panel.domain }}</a></strong><p class="panel-state {{ panel.status }}"><i class="status-led {{ panel.status }}"></i>{{ panel.get_status_display }}{% if panel.checked_at %} · {{ panel.checked_at|date:"d.m.Y H:i" }}{% endif %}</p></div><a class="client-manage" href="{% url 'panel_access_edit' router.pk panel.pk %}">Изменить</a></article>{% empty %}<div class="empty-state"><h3>Адреса панелей не добавлены</h3><p>Добавьте домен роутера или дополнительной панели.</p></div>{% endfor %}</div></section>
-<form method="post" action="{% url 'router_delete' router.pk %}" class="router-delete-footer" onsubmit="return confirm('Удалить клиента «{{ client_title|escapejs }}», его подключения и панели? Это действие нельзя отменить.')">{% csrf_token %}<button class="danger-button router-delete-button" type="submit">Удалить клиента</button></form>
+  {% include "panel/client_menu.html" %}
+  <div class="client-layout">
+    <section class="card hero">
+      <div class="row identity">
+        {% include "panel/device.html" %}
+        <div class="grow"><h1>{{ client_title }}</h1><small>{{ device_model|default:"Модель пока неизвестна" }}</small></div>
+        <span class="badge {{ status }}"><i></i>{% if status == 'unknown' %}Нет данных{% else %}{{ status_label }}{% endif %}</span>
+      </div>
+      <div class="metrics">
+        <div><small>KeeneticOS</small><strong>{{ firmware.firmware|default:"—" }}</strong>{% if firmware and not firmware.firmware_current %}<small>Последняя известная · {{ firmware.firmware_at|date:"d.m H:i" }}</small>{% endif %}</div>
+        <div><small>Без перезагрузки</small><strong>{{ uptime.uptime_display|default:"—" }}</strong>{% if uptime and uptime.status != "online" %}<small>{{ uptime.diagnostics_at|date:"d.m H:i" }}</small>{% endif %}</div>
+      </div>
+      {% if updates %}<a class="update" href="#channels" data-open-updates>Доступно обновление KeeneticOS · Подключения ↓</a>{% endif %}
+      {% if peer and not peer.handshake and not routes and peer.enabled %}
+        <div class="get-started">
+          <strong>Подключите роутер к WireGuard</strong>
+          <p>Импортируйте файл на Keenetic и включите туннель. Затем запустите проверку ниже.</p>
+          {% include "panel/download.html" %}
+        </div>
+      {% elif routes %}
+      <div class="split">
+        {% for route in routes %}
+        <div data-route="{{ forloop.counter0 }}"{% if not forloop.first %} hidden{% endif %}>
+          {% if route.app %}{% include "panel/wg_login.html" with app=route.app hero=True %}
+          {% else %}<a class="primary" href="{{ route.url }}" title="{{ route.host }}" rel="noopener noreferrer" target="_blank">Открыть Keenetic <svg><use href="#i-open"/></svg></a>{% endif %}
+        </div>
+        {% endfor %}
+        {% if routes|length > 1 %}
+        <label class="route-picker"><select aria-label="Как открыть Keenetic" data-route-select autocomplete="off">
+          {% for route in routes %}<option value="{{ forloop.counter0 }}">{{ route.label }}</option>{% endfor %}
+        </select><svg><use href="#i-down"/></svg></label>
+        {% else %}<span class="route-label">{{ routes.0.label }}</span>{% endif %}
+      </div>
+      {% elif peer and wg_connection %}
+        <a class="primary wide" href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить Keenetic</a>
+      {% elif peer %}
+        <a class="primary wide" href="{% url 'wg_rci' router.pk %}">Настроить управление через RCI</a>
+      {% else %}
+        <a class="primary wide" href="#channels">Настроить доступ</a>
+      {% endif %}
+      <div class="between check-row">
+        {% include "panel/check.html" with origin="router" %}
+        {% if checked %}<small title="{{ checked.checked_at|date:'d.m.Y H:i' }}">Проверено {{ checked.checked_at|date:"d.m H:i" }}</small>{% endif %}
+      </div>
+      {% if partial %}<small class="warning">Часть подключений недоступна</small>{% endif %}
+    </section>
+    {% include "panel/app_launcher.html" %}
+    <section class="card channels" id="channels" aria-label="Диагностика подключений">
+      <div class="section-title"><h2>Подключения</h2><button class="text-btn" data-modal="add-channel"><svg><use href="#i-plus"/></svg>Добавить</button></div>
+      <dialog id="add-channel" aria-label="Добавить подключение">
+        <div class="between"><h2>Добавить подключение</h2><button class="square" aria-label="Закрыть" data-dismiss>×</button></div>
+        <p>{{ client_title }}</p>
+        <div class="actions">
+          {% if wg_available and not peer %}<form action="{% url 'wg_action' router.pk 'create' %}" method="post">{% csrf_token %}<button><svg><use href="#i-lock"/></svg>Создать WireGuard</button></form>{% endif %}
+          <a href="{% url 'connection_add' router.pk %}?via=https"><svg><use href="#i-globe"/></svg>HTTPS · KeenDNS или CrazeDNS</a>
+          <a href="{% url 'connection_add' router.pk %}">Другой способ подключения</a>
+          <a href="{% url 'panel_access_add' router.pk %}">Только ссылка на панель</a>
+        </div>
+      </dialog>
+      <div class="router-connections-grid">
+        {% if peer %}
+        <details class="channel"{% if wg_connection.firmware_update_available %} data-update{% endif %}{% if setup_wg or not wg_connection %} open{% endif %}>
+          <summary><span class="symbol"><svg><use href="#i-lock"/></svg></span>
+            <span class="grow"><strong>WireGuard</strong><small>{{ peer.state }}</small></span>
+            {% if wg_connection %}<span class="state {{ wg_connection.status }}"><i></i>{{ wg_connection.get_status_display }}</span>{% endif %}
+            <svg><use href="#i-right"/></svg>
+          </summary>
+          {% include "panel/wireguard.html" %}
+          {% if wg_connection %}
+            <p>{{ wg_connection.name }} · {{ wg_connection.diagnostic_message }}</p>
+            {% include "panel/maintenance.html" with c=wg_connection origin="router" %}
+          {% endif %}
+          {% if router_app %}
+            <div class="app-item shortcut">
+              {% include "panel/app_icon.html" with kind="keenetic" %}
+              <div><strong>{{ router_app.name }}</strong>{% include "panel/wg_status.html" with app=router_app compact_time=True %}</div>
+              {% include "panel/app_options.html" with app=router_app %}
+            </div>
+          {% elif wg_connection and routes %}<a href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить вход в Keenetic через WireGuard</a>{% endif %}
+        </details>
+        {% elif setup_wg and wg_available %}
+          <form action="{% url 'wg_action' router.pk 'create' %}" method="post">{% csrf_token %}<button class="secondary">Создать WireGuard повторно</button></form>
+        {% endif %}
+        {% for c in other_connections %}
+        <details class="channel"{% if c.firmware_update_available %} data-update{% endif %}>
+          <summary><span class="symbol gray"><svg><use href="#i-globe"/></svg></span>
+            <span class="grow"><strong>{{ c.access_label }}</strong><small title="{{ c.name }}">{{ c.origin_host|default:c.name }}</small></span>
+            <span class="state {{ c.status }}"><i></i>{{ c.get_status_display }}</span><svg><use href="#i-right"/></svg>
+          </summary>
+          <p><strong>{{ c.name }}</strong> · {{ c.diagnostic_message|default:"Данные пока не получены" }} <small>{{ c.checked_at|date:"d.m.Y H:i" }} · Время работы {{ c.uptime_display }}</small></p>
+          <a class="secondary" href="{% url 'connection_edit' router.pk c.pk %}">Настроить</a>
+          {% include "panel/maintenance.html" with origin="router" %}
+        </details>
+        {% empty %}{% if not peer %}<p class="muted">Подключений пока нет. Добавьте способ управления роутером.</p>{% endif %}{% endfor %}
+        {% if router_links %}
+        <details class="action-fold"><summary>Адреса панелей</summary>
+          {% for link in router_links %}<div class="between"><div><a href="https://{{ link.domain }}/" target="_blank" rel="noopener noreferrer">{{ link.name|default:link.domain }}</a><small>{{ link.domain }} · {{ link.get_status_display }} {{ link.checked_at|date:"d.m H:i" }}</small></div><a href="{% url 'panel_access_edit' router.pk link.pk %}">Изменить</a></div>{% endfor %}
+        </details>
+        {% endif %}
+      </div>
+      <small class="cadence">Автопроверка каждые 180 минут{% if wg_connection %} · RCI по VPN раз в 2 мин{% endif %}</small>
+    </section>
+    {% if interfaces %}
+    <details class="card network" id="network"{% if request.GET.interfaces %} open{% endif %}>
+      <summary><span class="symbol teal"><svg><use href="#i-pulse"/></svg></span>
+        <span class="grow"><strong>Сетевые интерфейсы</strong><small>{% if interfaces.interfaces_data %}Всего {{ interfaces.interfaces_data|length }} · Активны {{ active_interfaces }}{% else %}Данные не получены{% endif %}</small></span><svg><use href="#i-right"/></svg>
+      </summary>
+      {% if connections|length > 1 %}<div class="wg-actions">{% for c in connections %}<a class="secondary" href="?interfaces={{ c.pk }}#network"{% if c == interfaces %} aria-current="true"{% endif %}>{% if c.wg_peer_id %}WireGuard{% else %}{{ c.name }} · {{ c.get_method_display }}{% endif %}</a>{% endfor %}</div>{% endif %}
+      {% include "panel/interfaces.html" with c=interfaces %}
+    </details>
+    {% endif %}
+  </div>
+</div>
 {% endblock %}

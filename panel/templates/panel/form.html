@@ -1,4 +1,19 @@
 {% extends "panel/base.html" %}
 {% block title %}{{ title }}{% endblock %}
-{% block content %}<a class="back-link" href="{% url 'overview' %}">← Обзор</a><section class="page-head"><div class="eyebrow">НАСТРОЙКА</div><h1>{{ title }}</h1>{% if forced %}<p>Для защиты панели задайте новый пароль перед продолжением.</p>{% endif %}</section>
-<form method="post" class="form-card">{% csrf_token %}{{ form.as_p }}<button class="primary">Сохранить</button></form>{% if delete_url %}<form method="post" action="{{ delete_url }}" class="form-card danger-form" onsubmit="return confirm('Удалить эту панель? Это действие нельзя отменить.')"><div><strong>{{ delete_label }}</strong><p class="muted">Адрес будет удалён из списка клиента.</p></div>{% csrf_token %}<button class="danger-button" type="submit">Удалить панель</button></form>{% endif %}{% endblock %}
+{% block content %}
+<div class="narrow">
+  {% if request.resolver_match.kwargs.pk %}<a class="back-link" href="{% url 'router' request.resolver_match.kwargs.pk %}">← К карточке клиента</a>
+  {% elif request.resolver_match.url_name == 'panels_edit' %}<a class="back-link" href="{% url 'panels' %}">← Панели</a>
+  {% elif not forced %}<a class="back-link" href="{% url 'settings' %}">← Настройки</a>{% endif %}
+  <form method="post" class="form-card">{% csrf_token %}<h1>{{ title }}</h1>
+    {% if forced %}<p>Для защиты панели задайте новый пароль перед продолжением.</p>{% endif %}
+    {% if request.resolver_match.url_name == 'panels_edit' %}<p class="muted">Домены клиентов редактируются в их карточках. Чтобы убрать отдельный домен, очистите его поле и сохраните.</p>{% endif %}
+    {{ form.as_p }}<button class="primary wide">Сохранить</button>
+  </form>
+  {% if delete_url %}
+  <form method="post" action="{{ delete_url }}" class="form-card danger-form" onsubmit="return confirm('Удалить эту панель? Это действие нельзя отменить.')">{% csrf_token %}
+    <details><summary class="danger-text">{{ delete_label }}</summary><p>Адрес будет удалён из списка клиента.</p><button class="danger-button">Удалить панель</button></details>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}
