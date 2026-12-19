@@ -121,3 +121,11 @@ class ClientInterfaceTests(TestCase):
         self.client.post("/panels/edit/", {"router": "other.example.org", "extra": ""}, secure=True)
         self.assertEqual(self.owner.panels.filter(router=router).count(), 2)
         self.assertEqual(self.owner.panels.get(router=None).domain, "other.example.org")
+
+    def test_https_login_is_recognized_by_installed_hub_activators(self):
+        # scripts/activate-hub.py and deployed copies check the asset prefix on /login/.
+        self.client.logout()
+        page = self.client.get("/login/", secure=True)
+        self.assertContains(page, "panel/app.css?v=wireguard-")
+        self.assertContains(page, 'name="username"')
+        self.assertContains(page, 'name="password"')
