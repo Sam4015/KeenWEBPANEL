@@ -53,25 +53,29 @@ def refresh_apps(peer_id=None, app_id=None):
             checked_at=checked, check_started_at=None)
 
 
-def _background(peer_id, app_id):
+def _background(task, *args):
     try:
-        refresh_apps(peer_id, app_id)
+        task(*args)
     except Exception:
-        log.error("Application status update failed for peer id=%s", peer_id)
+        log.error("Background task failed for peer id=%s", args[0])
     finally:
         _capacity.release()
         connections.close_all()
 
 
-def enqueue_checks(peer_id, app_id=None):
+def enqueue(task, *args):
     if not _capacity.acquire(blocking=False):
         log.warning("Application probe queue full, deferring to timer")
         return
     try:
-        _workers.submit(_background, peer_id, app_id)
+        _workers.submit(_background, task, *args)
     except RuntimeError:
         _capacity.release()
         log.warning("Worker shutting down, deferring application checks to timer")
+
+
+def enqueue_checks(peer_id, app_id=None):
+    return enqueue(refresh_apps, peer_id, app_id)
 
 
 def status_data(app):

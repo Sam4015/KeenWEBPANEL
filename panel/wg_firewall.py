@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from .models import ManagedPermit, WireGuardPeer
 from .wg_acl import FirewallError, RouterACL
-from .wireguard import network
+from .wireguard import HubError, network, synchronize
 
 
 @contextmanager
@@ -60,9 +60,9 @@ def ensure(api, permit):
 
 
 def reconcile(peer):
-    if peer.firewall_enabled and not hasattr(peer, "rci") and not peer.permits.exists():
-        return "Настройте HTTPS RCI через WireGuard."
-    desired = set(peer.apps.values_list("lan_ip", "port")) if peer.firewall_enabled else set()
+    if not peer.deleting and peer.firewall_enabled and not hasattr(peer, "rci") and not peer.permits.exists():
+        return "Настройте RCI через WireGuard."
+    desired = set(peer.apps.values_list("lan_ip", "port")) if peer.firewall_enabled and not peer.deleting else set()
     desired = {(ip or peer.ip, port) for ip, port in desired}
     managed = {(p.destination, p.port): p for p in peer.permits.all()}
     if not managed and not desired:
@@ -107,8 +107,11 @@ def reconcile(peer):
     return " ".join([f"{api.device} · Привязано правил панели — {len(desired) - len(notes)}.", *notes])
 
 
-def sync_firewalls():
-    ids = WireGuardPeer.objects.filter(Q(firewall_enabled=True) | Q(permits__isnull=False)).distinct()
+def sync_firewalls(peer_id=None):
+    ids = WireGuardPeer.objects.filter(
+        Q(deleting=True) | Q(firewall_enabled=True) | Q(permits__isnull=False)).distinct()
+    if peer_id is not None:
+        ids = ids.filter(pk=peer_id)
     for pk, vpn in ids.values_list("pk", "router__wireguardlease__ip"):
         try:
             with peer_lock(vpn):
@@ -116,12 +119,21 @@ def sync_firewalls():
                 if not peer:
                     continue
                 try:
+                    if peer.deleting and peer.firewall_enabled:
+                        # An in-flight setup must never reactivate a pending deletion.
+                        WireGuardPeer.objects.filter(pk=pk).update(firewall_enabled=False)
+                        peer.firewall_enabled = False
                     message = reconcile(peer)
-                except FirewallError as exc:
+                    if peer.deleting:
+                        # Keep the RCI route until every owned binding and ACL
+                        # has been read back as absent. Commit hub and DB together.
+                        synchronize(peer.router, "delete-client")
+                        continue
+                except (FirewallError, HubError) as exc:
                     message = str(exc)
                 except Exception:
                     # Do not log tokens, router responses, key material or credentials.
-                    message = "Сверка не завершена. Проверьте HTTPS RCI, доступ и адрес приложения."
+                    message = "Сверка не завершена. Проверьте RCI, доступ и адрес приложения."
                 WireGuardPeer.objects.filter(pk=pk).update(
                     firewall_checked_at=timezone.now(), firewall_message=message[:500])
         except FirewallError:

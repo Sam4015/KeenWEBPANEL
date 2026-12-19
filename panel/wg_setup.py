@@ -27,6 +27,8 @@ def source_options(connections, peer):
 @sensitive_variables()
 def configure(peer, source_value, allow_rules, *, creating=False):
     """Called under a transaction. No outbound traffic or application login grants."""
+    if peer.deleting:
+        raise HubError("Клиент уже удаляется.")
     if hasattr(peer, "rci"):
         raise HubError("Управление уже настроено. Обновите карточку.")
     if source_value:
@@ -45,7 +47,7 @@ def configure(peer, source_value, allow_rules, *, creating=False):
             raise HubError("Дождитесь завершения отзыва предыдущих правил.")
         peer.firewall_enabled = True
         peer.firewall_checked_at = None
-        peer.firewall_message = "Ожидается фоновая проверка." if source_value else "Настройте HTTPS RCI."
+        peer.firewall_message = "Ожидается фоновая проверка." if source_value else "Настройте HTTPS RCI или HTTP внутри WireGuard."
         peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
 
 

@@ -4,7 +4,7 @@ import fcntl
 import json
 import os
 import socket
-from datetime import datetime, timezone as utc
+from datetime import datetime, timedelta, timezone as utc
 from ipaddress import IPv4Network, IPv4Address
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from .wg_config import render
-from .models import DOMAIN_RE, Connection, ProxyGrant, WireGuardLease, WireGuardPeer
+from .models import DOMAIN_RE, Connection, PanelLink, ProxyGrant, Router, WireGuardLease, WireGuardPeer
 from .secrets import encrypt_secret, decrypt_secret
 
 
@@ -34,7 +34,7 @@ def network():
 
 
 def slot(ip):
-    """The lease is stable even if a router is deleted or its keys change."""
+    """The lease is stable for the lifetime of the router."""
     net = network()
     index = int(IPv4Address(ip)) - int(net[2])
     if not 0 <= index < net.num_addresses - 3:
@@ -102,10 +102,25 @@ def new_keys(peer):
     peer.rx = peer.tx = 0
 
 
+def release_client(router):
+    """Called inside the final deletion transaction, after removing any peer."""
+    PanelLink.objects.filter(router=router, owner_id=router.owner_id).delete()
+    WireGuardLease.objects.filter(router=router).update(router=None, released_at=timezone.now())
+    Router.objects.filter(pk=router.pk, owner_id=router.owner_id).delete()
+
+
+def expire_leases():
+    # Keep no customer identity. Do not reuse the slot for the lifetime of a
+    # gateway session. Never release a reservation still attached to a router.
+    WireGuardLease.objects.filter(
+        router=None, released_at__lte=timezone.now() - timedelta(minutes=15)).delete()
+
+
 def allocate(router):
     net = network()
     if WireGuardLease.objects.filter(router=router).exists():
         return
+    expire_leases()
     used = set(WireGuardLease.objects.values_list("ip", flat=True))
     for ip in net.hosts():
         if ip != net[1] and str(ip) not in used:
@@ -123,6 +138,14 @@ def change(router, operation):
         new_keys(peer)
         peer.save()
         return peer
+    if operation == "delete-client":
+        if not peer or not peer.deleting or peer.firewall_enabled or peer.permits.exists():
+            raise HubError("Удаление отложено до завершения отзыва правил.")
+        peer.delete()
+        release_client(router)
+        return
+    if peer and peer.deleting and operation != "enable":
+        raise HubError("Клиент уже удаляется.")
     if not peer or operation not in {"enable", "disable", "rotate", "delete"}:
         raise HubError("Состояние клиента изменилось. Обновите страницу.")
     if operation in {"delete", "rotate"} and (peer.firewall_enabled or peer.permits.exists()):
@@ -134,7 +157,7 @@ def change(router, operation):
         new_keys(peer)
     else:
         peer.enabled = operation == "enable"
-    peer.save()
+    peer.save(update_fields=["public", "encrypted_key", "handshake", "rx", "tx", "enabled"])
     ProxyGrant.objects.filter(app__peer=peer).delete()
     peer.apps.update(status="unknown", checked_at=None, check_started_at=None, check_message="")
     Connection.objects.filter(wg_peer=peer).update(
@@ -177,6 +200,7 @@ def synchronize(router=None, operation=None, *, setup=None):
                     applied = True
                     result = reconcile(peers)
                     record(peers, result)
+                    expire_leases()
                 return result["public"]
             except Exception:
                 if operation and applied:

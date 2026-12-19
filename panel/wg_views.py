@@ -49,6 +49,8 @@ def entry_problem(request, app):
         return "На сервере нужен HTTPS-прокси приложений."
     if not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST:
         return "Откройте панель через https://" + settings.WG_PANEL_HOST
+    if app.peer.deleting:
+        return "Клиент удаляется."
     if not app.peer.enabled or not app.peer.registered:
         return "Включите WireGuard и проверьте регистрацию на сервере."
     try:
@@ -79,9 +81,12 @@ def serialized(view):
 
 def firewall(request, router, enable):
     peer = get_object_or_404(WireGuardPeer, router=router)
+    if peer.deleting:
+        return redirect("router", pk=router.pk)
     if enable:
-        if not hasattr(peer, "rci") or not peer.rci.endpoint.startswith("https://"):
-            messages.error(request, "Сначала настройте RCI по HTTPS.")
+        url = router_endpoint(peer)
+        if not url or (url.scheme == "http" and not peer.firewall_http):
+            messages.error(request, "Настройте HTTPS RCI или подтвердите HTTP внутри WireGuard.")
             return redirect("router", pk=router.pk)
         if not peer.firewall_enabled and peer.permits.exists():
             messages.error(request, "Дождитесь завершения отзыва предыдущих правил.")
@@ -158,6 +163,7 @@ class RCIForm(forms.Form):
                                strip=False, max_length=255)
     internal = forms.BooleanField(
         label="Разрешить HTTP только внутри WireGuard для этого роутера", required=False,
+        help_text="Включает RCI для управления правилами, если оно разрешено. Некоторые модели блокируют HTTP. В этом случае выберите HTTPS.",
     )
 
     def clean(self):
@@ -190,11 +196,10 @@ def rci(request, pk):
     form = RCIForm(post, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
-        if data["scheme"] != "https" and (peer.firewall_enabled or peer.permits.exists()):
-            form.add_error("scheme", "Для управления правилами требуется HTTPS. Сначала завершите отзыв.")
-            return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
         host = data["hostname"].lower() if data["scheme"] == "https" else peer.ip
         with transaction.atomic():
+            peer.firewall_http = data["scheme"] == "http" and data["internal"]
+            peer.save(update_fields=["firewall_http"])
             # New management credentials require fresh consent before browser auto-login.
             shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
             if shortcuts.filter(login_mode=LocalApp.LoginMode.ROUTER_AUTO).exists():

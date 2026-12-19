@@ -41,8 +41,8 @@ class Router(models.Model):
 
 
 class WireGuardLease(models.Model):
-    # Never recycle an IP across routers. Requests already in flight may still
-    # carry credentials for a deleted router.
+    # Keep a detached address out of the pool until in-flight requests drain.
+    released_at = models.DateTimeField(null=True, editable=False)
     router = models.OneToOneField(Router, null=True, on_delete=models.SET_NULL)
     ip = models.GenericIPAddressField(protocol="IPv4", unique=True)
 
@@ -53,6 +53,8 @@ class WireGuardPeer(models.Model):
     encrypted_key = models.TextField()
     enabled = models.BooleanField(default=True)
     registered = models.BooleanField(default=False)
+    deleting = models.BooleanField(default=False, editable=False)
+    firewall_http = models.BooleanField(default=False, editable=False)
     firewall_enabled = models.BooleanField(default=False)
     firewall_message = models.CharField(max_length=500, blank=True)
     firewall_checked_at = models.DateTimeField(null=True)

@@ -4,14 +4,14 @@ from urllib.parse import urlsplit
 
 from django import forms
 from django.conf import settings
-from . import wg_setup, wg_views, wireguard
+from . import wg_firewall, wg_health, wg_setup, wg_views, wireguard
 from .client_summary import client_summary, connection_state, latest
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import JsonResponse
+from django.http import HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils import timezone
@@ -23,7 +23,7 @@ from .management.commands.check_status import (
     request_firmware_update,
     request_router_reboot,
 )
-from .models import Connection, LocalApp, PanelLink, ROUTER_DOMAIN_RE, Router
+from .models import Connection, LocalApp, PanelLink, ROUTER_DOMAIN_RE, Router, WireGuardPeer
 
 
 def must_rotate(view):
@@ -31,6 +31,13 @@ def must_rotate(view):
     def wrapped(request, *args, **kwargs):
         if request.user.must_change_password and request.resolver_match.url_name != "change_password":
             return redirect("change_password")
+        # A stale tab must not issue new grants or re-enable automation during removal.
+        route = request.resolver_match.url_name
+        if ("pk" in kwargs and route not in {"router", "router_delete", "wg_rci", "wg_app_statuses"}
+                and not (route == "wg_action" and kwargs.get("operation") == "enable")
+                and WireGuardPeer.objects.filter(router_id=kwargs["pk"], router__owner=request.user,
+                                                 deleting=True).exists()):
+            return redirect("router", pk=kwargs["pk"])
         return view(request, *args, **kwargs)
     return wrapped
 
@@ -162,6 +169,8 @@ def router_detail(request, pk):
     router = get_object_or_404(
         Router.objects.select_related("wg", "wireguardlease").prefetch_related("connections", "wg__apps"),
         owner=request.user, pk=pk)
+    if hasattr(router, "wg") and router.wg.deleting:
+        return render(request, "panel/removal.html", {"router": router, "peer": router.wg})
     panels = list(PanelLink.objects.filter(owner=request.user, router=router).order_by("kind", "name", "pk"))
     info = client_summary(router, panels)
     connections = info["connections"]
@@ -188,15 +197,32 @@ def router_detail(request, pk):
 @require_POST
 def router_delete(request, pk):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
-    if hasattr(router, "wg"):
-        messages.error(request, "Сначала удалите WireGuard, чтобы отозвать ключ на сервере.")
-        return redirect("router", pk=pk)
-    router_name = router.name
-    # PanelLink uses SET_NULL for router references; remove the client's links
-    # explicitly so deletion does not leave orphaned panels behind.
-    PanelLink.objects.filter(owner=request.user, router=router).delete()
-    router.delete()
-    messages.success(request, f"Клиент «{router_name}» и его данные удалены.")
+    with transaction.atomic():
+        peer = WireGuardPeer.objects.filter(router=router).first()
+        if peer is None:
+            wireguard.release_client(router)
+        else:
+            if request.POST.get("confirm") != "delete-client":
+                return HttpResponseBadRequest("Подтвердите удаление клиента вместе с WireGuard.")
+            if peer.deleting:
+                return redirect("router", pk=pk)
+            WireGuardPeer.objects.filter(pk=peer.pk).update(
+                deleting=True, firewall_enabled=False, firewall_checked_at=None,
+                firewall_message="Проверяем отзыв правил и отключение от хаба.")
+            # Invalidate proxy grants immediately, even when the router is offline.
+            peer.apps.all().delete()
+            router.connections.filter(wg_peer__isnull=True).delete()
+            PanelLink.objects.filter(owner=request.user, router=router).delete()
+            if peer.permits.exists():
+                transaction.on_commit(lambda: wg_health.enqueue(wg_firewall.sync_firewalls, peer.pk))
+                messages.info(request, "Удаляем клиента. Панель проверит отзыв правил и отключит WireGuard.")
+                return redirect("clients")
+    if peer:
+        wg_firewall.sync_firewalls(peer.pk)
+        if WireGuardPeer.objects.filter(pk=peer.pk).exists():
+            messages.warning(request, "Ожидаем подтверждения от хаба. Панель повторит удаление автоматически.")
+            return redirect("clients")
+    messages.success(request, f"Клиент «{router.name}» и его данные удалены.")
     return redirect("clients")
 
 

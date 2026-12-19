@@ -7,29 +7,15 @@
 </div>
 <dialog id="client-delete" aria-labelledby="delete-title">
   <h2 id="delete-title">Удалить клиента «{{ client_title }}»?</h2>
+  <p>Панель удалит подключения, ссылки и сохранённые данные входа этого клиента. Это действие нельзя отменить.</p>
   {% if peer %}
-    {% if peer.firewall_enabled %}
-      <p>Сначала отключите автоматическое управление правилами и дождитесь их отзыва. Оставьте туннель включённым.</p>
-    {% elif peer.permits.exists %}
-      <p>Дождитесь отзыва правил межсетевого экрана. Оставьте WireGuard и HTTPS RCI включёнными и обновите карточку.</p>
-    {% else %}
-      <p>Сначала удалите подключение WireGuard, чтобы отозвать ключ на сервере. Настройки RCI этого туннеля и его локальные приложения тоже будут удалены.</p>
-    {% endif %}
-    <p>Затем снова нажмите «Удалить клиента» внизу карточки.</p>
-    <div class="client-dialog-actions">
-      <button type="button" class="secondary" data-dismiss autofocus>Отмена</button>
-      {% if peer.firewall_enabled or peer.permits.exists %}
-        <button type="button" class="primary" data-dismiss data-open-section="wg-firewall">К межсетевому экрану</button>
-      {% else %}
-        <button type="button" class="primary" data-dismiss data-open-section="wg-management">К настройкам туннеля</button>
-      {% endif %}
-    </div>
-  {% else %}
-    <p>Клиент, его подключения и ссылки на панели будут удалены. Это действие нельзя отменить.</p>
-    <form method="post" action="{% url 'router_delete' router.pk %}" class="client-dialog-actions">
-      {% csrf_token %}
-      <button type="button" class="secondary" data-dismiss autofocus>Отмена</button>
-      <button type="submit" class="danger-button">Подтвердить удаление</button>
-    </form>
+    <p>Сеансы приложений закроются. Панель отзовёт свои правила на роутере и удалит ключ клиента с сервера WireGuard. Ручные правила сохранятся.</p>
+    {% if peer.permits.exists %}<small>Если роутер не ответит, панель повторит удаление автоматически. До отзыва правил оставьте туннель включённым.</small>{% endif %}
   {% endif %}
+  <form method="post" action="{% url 'router_delete' router.pk %}" class="client-dialog-actions">
+    {% csrf_token %}
+    <input type="hidden" name="confirm" value="delete-client">
+    <button type="button" class="secondary" data-dismiss autofocus>Отмена</button>
+    <button type="submit" class="danger-button">Подтвердить удаление</button>
+  </form>
 </dialog>

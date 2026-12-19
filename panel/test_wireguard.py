@@ -321,6 +321,42 @@ class PeerTests(TestCase):
         self.client.logout()
         self.assertEqual(self.post("download").status_code, 302)
 
+    def test_client_removal_immediate_hub_revoke_and_anonymous_slot_expiration(self):
+        self.post("create")
+        peer = WireGuardPeer.objects.get()
+        other = self.owner.routers.create(name="Other")
+        synchronize(other, "create")
+        other_key = other.wg.public
+        self.router.connections.create(name="Public", method="direct", password="old")
+        peer.apps.create(name="AWGM", scheme="http", port=2222)
+        self.owner.panels.create(router=self.router, kind="extra", domain="private.example.org")
+        self.owner.panels.create(router=other, kind="extra", domain="other.example.org")
+        response = self.client.post(self.path + "delete/", {"confirm": "delete-client"}, secure=True)
+        self.assertRedirects(response, "/clients/", fetch_redirect_response=False)
+        self.assertEqual(list(self.kernel), [other_key])
+        self.assertFalse(Router.objects.filter(pk=self.router.pk).exists())
+        self.assertFalse(Connection.objects.exists())
+        self.assertFalse(peer.apps.exists())
+        self.assertEqual(self.owner.panels.get().router_id, other.pk)
+        lease = WireGuardLease.objects.get(router=None)
+        self.assertIsNotNone(lease.released_at)
+        lease.released_at = timezone.now() - timedelta(minutes=16)
+        lease.save()
+        synchronize()
+        self.assertFalse(WireGuardLease.objects.filter(router=None).exists())
+        self.assertEqual(self.kernel, {other_key: other.wg.ip})
+
+    def test_failed_hub_removal_retries_without_user_action(self):
+        self.post("create")
+        with patch("panel.wireguard.reconcile", side_effect=HubError("Сбой хаба")):
+            self.client.post(self.path + "delete/", {"confirm": "delete-client"}, secure=True)
+        self.assertTrue(WireGuardPeer.objects.get().deleting)
+        self.assertContains(self.client.get("/clients/", secure=True), "Удаление выполняется")
+        self.assertEqual(self.post("download").status_code, 302)
+        call_command("wg_check")
+        self.assertFalse(Router.objects.exists())
+        self.assertFalse(self.kernel)
+
     def test_rollback_on_failure(self):
         self.post("create")
         old = WireGuardPeer.objects.get().public

@@ -15,6 +15,11 @@
   {% for item in clients %}
   {% with router=item.router %}
   <article class="client-row" role="row" data-client="{{ router.name }} {{ item.device_model }}">
+    {% if item.peer.deleting %}
+    <div role="cell"><a href="{% url 'router' router.pk %}"><strong>{{ router.name }}</strong><small>Удаление выполняется</small></a></div>
+    <div role="cell" class="removal-note">{{ item.peer.firewall_message }}</div>
+    <div role="cell" class="row-actions"><a class="secondary" href="{% url 'router' router.pk %}">Подробности</a></div>
+    {% else %}
     <div role="cell">
       <a class="row" href="{% url 'router' router.pk %}">
         <span class="client-row-avatar {{ item.status }}" aria-label="{{ item.status_label }}">{{ router.name|first|upper }}</span>
@@ -50,6 +55,7 @@
       </dialog>
       {% endif %}
     </div>
+    {% endif %}
   </article>
   {% endwith %}
   {% endfor %}

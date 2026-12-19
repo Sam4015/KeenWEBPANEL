@@ -63,7 +63,7 @@ def authorize(host_id, token, issue=None):
     grant = ProxyGrant.objects.select_related("app__peer__router__owner", "session").filter(
         host_id=host_id, expires__gt=now, redeemed=issue is None, session__expire_date__gt=now,
         digest=hashlib.sha256(token.encode()).hexdigest()).first()
-    if grant is None:
+    if grant is None or grant.app.peer.deleting:
         return None
     owner = grant.app.peer.router.owner
     session = grant.session.get_decoded()

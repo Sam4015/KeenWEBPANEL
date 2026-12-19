@@ -186,6 +186,9 @@ dialog h3 { margin:16px 0 6px }
 dialog .form-card { margin:14px 0 }
 .client-dialog-actions { margin-top:16px; justify-content:flex-end }
 .router-delete-footer { margin-top:var(--gap); text-align:center }
+.removal-note { font-size:13px; color:var(--muted) }
+.client-row .removal-note { grid-column:1/-1 }
+@media(min-width:781px) { .client-row .removal-note { grid-column:2/5 } }
 label,legend { display:block; font-weight:600; margin-top:14px }
 fieldset { padding:0; border:0 }
 legend { font-size:17px; font-weight:700; padding:18px 0 0 }

@@ -1,6 +1,12 @@
 """A stateful router double behind the real TLS, authentication and RCI layers."""
 from contextlib import redirect_stdout
 from io import StringIO
+from datetime import timedelta
+import socket
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from django.utils import timezone
+from .models import ProxyGrant
 import json
 from unittest.mock import patch
 
@@ -147,6 +153,87 @@ class FirewallTests(TestCase):
             self.assertNotIn(secret, out.getvalue())
         self.assertFalse(self.commands)
         self.assertFalse(self.peer.permits.exists())
+
+    def test_client_removal_handles_offline_router_and_does_not_remove_manual_rules(self):
+        self.toggle()
+        app = self.app(2222)  # manual
+        self.app(2000)
+        self.app(9980)
+        self.sync()
+        router = self.peer.router
+        self.assertEqual(self.peer.permits.count(), 2)
+        ProxyGrant.objects.create(app=app, session_id=self.client.session.session_key,
+                                  host_id="a"*32, digest="b"*64, expires=timezone.now()+timedelta(minutes=1))
+        self.failure = "offline"
+        path = f"/routers/{router.pk}/"
+        def immediate(task, *args):
+            task(*args)
+
+        with patch("panel.wg_health.enqueue", side_effect=immediate) as enqueue, self.captureOnCommitCallbacks(execute=True):
+            self.client.post(path + "delete/", {"confirm": "delete-client"}, secure=True)
+        enqueue.assert_called_once()
+        self.peer.refresh_from_db()
+        self.assertTrue(self.peer.deleting)
+        self.assertFalse(self.peer.firewall_enabled)
+        self.assertFalse(ProxyGrant.objects.exists())
+        self.assertFalse(self.peer.apps.exists())
+        self.assertTrue(Connection.objects.filter(wg_peer=self.peer).exists())
+        self.assertEqual(self.peer.permits.count(), 2)
+        self.assertContains(self.client.get(path, secure=True), "Удаляем клиента")
+        self.toggle()
+        self.assertFalse(self.peer.firewall_enabled)
+        self.failure = ""
+        with patch("panel.wireguard.reconcile", return_value={"public":KEY, "stats":{}}) as hub:
+            sync_firewalls()
+            hub.assert_called_once_with([])
+        self.assertEqual((self.rows, self.groups), ([RULE], [GROUP]))
+        self.assertFalse(Router.objects.exists())
+        self.assertFalse(WireGuardPeer.objects.exists())
+        self.assertFalse(Connection.objects.exists())
+        self.assertTrue(User.objects.filter(pk=router.owner_id).exists())
+
+    def test_delete_stops_on_modified_rule(self):
+        self.toggle()
+        self.app()
+        self.sync()
+        self.rows[-1]["description"] = "manual edit"
+        self.client.post(f"/routers/{self.peer.router_id}/delete/", {"confirm":"delete-client"}, secure=True)
+        self.assertIn("изменены", self.sync())
+        self.assertTrue(self.peer.deleting)
+        self.assertEqual(len(self.commands), 2)
+        self.assertTrue(self.peer.permits.exists())
+
+    def test_explicit_internal_http_is_pinned_and_can_manage_rules(self):
+        self.toggle()
+        self.app(2000)
+        data = {"scheme":"http", "port":80, "auth_method":"token", "password":"private-token"}
+        rejected = self.client.post(self.path + "rci/", data, secure=True)
+        self.assertIn("internal", rejected.context["form"].errors)
+        self.assertEqual(self.client.post(self.path + "rci/", {**data,"internal":"on"}, secure=True).status_code, 302)
+        self.peer.refresh_from_db()
+        self.assertTrue(self.peer.firewall_http)
+        self.assertEqual(self.peer.rci.endpoint, f"http://{VPN}:80")
+        # No proxy, hostname lookup or TLS fallback. Replace only the final dial.
+        with patch("socket.getfqdn", return_value="localhost"), ThreadingHTTPServer(("127.0.0.1",0), Keenetic) as server:
+            seen = []
+            class Dial(socket.socket):
+                def connect(sock, address):
+                    seen.append(address)
+                    super().connect(server.server_address)
+            thread = Thread(target=server.serve_forever,args=(0.02,),daemon=True)
+            thread.start()
+            try:
+                with patch("panel.wg_transport.device_socket",return_value=None) as dial:
+                    dial.side_effect = lambda ip: Dial()
+                    self.sync()
+                    self.assertTrue(self.peer.permits.get().attached)
+                    self.toggle(False)
+                    self.sync()
+                    self.assertFalse(self.peer.permits.exists())
+                    self.assertEqual(set(seen), {(VPN,80)})
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_existing_future_ports_shared_permissions_and_revoke(self):
         manual = self.app(2222)

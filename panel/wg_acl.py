@@ -1,4 +1,4 @@
-"""Small HTTPS RCI adapter for application firewall rules.
+"""Small WireGuard RCI adapter for application firewall rules.
 
 Only fixed commands, validated numeric addresses, generated ACL names and
 the interface identified by the peer's VPN address cross the parse boundary.
@@ -11,7 +11,7 @@ from ipaddress import IPv4Address, IPv4Network
 from urllib.request import Request
 
 from .management.commands.check_status import _interface_records, connection_opener
-from .wg_transport import target
+from .wg_transport import router_endpoint, target
 from .wireguard import HubError
 
 LIMIT = 2 * 1024 * 1024
@@ -125,8 +125,9 @@ class Snapshot:
 
 class RouterACL:
     def __init__(self, peer):
-        if not hasattr(peer, "rci") or not peer.rci.endpoint.startswith("https://"):
-            raise FirewallError("Настройте HTTPS RCI через WireGuard.")
+        url = router_endpoint(peer)
+        if not url or (url.scheme == "http" and not peer.firewall_http):
+            raise FirewallError("Настройте HTTPS RCI или подтвердите HTTP внутри WireGuard.")
         self.base = peer.rci.endpoint + "/rci/"
         self.opener = connection_opener(peer.rci)
         records = _interface_records(self.request("show/interface"))

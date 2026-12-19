@@ -38,12 +38,12 @@
           <button class="secondary" name="confirm" value="firewall-off">Отключить и отозвать правила</button>
         </form>
       {% elif peer.permits.exists %}
-        <p>Оставьте туннель и HTTPS RCI включёнными до завершения отзыва.</p>
-      {% elif peer.rci.endpoint|slice:":8" == "https://" %}
+        <p>Оставьте туннель и RCI включёнными до завершения отзыва.</p>
+      {% elif peer.rci.endpoint|slice:":8" == "https://" or peer.rci and peer.firewall_http %}
         <form method="post" action="{% url 'wg_action' router.pk 'firewall-on' %}" onsubmit="return confirm('Разрешить панели изменять межсетевой экран этого роутера для всех добавленных приложений?')">{% csrf_token %}
           <button class="secondary" name="confirm" value="firewall-on">Включить управление правилами</button>
         </form>
       {% else %}
-        <a class="client-manage" href="{% url 'wg_rci' router.pk %}">Настроить HTTPS RCI для управления правилами</a>
+        <a class="client-manage" href="{% url 'wg_rci' router.pk %}">Настроить RCI для управления правилами</a>
       {% endif %}
     </details>

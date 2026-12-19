@@ -12,6 +12,6 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         sync_firewalls()
         refresh_apps()
-        for connection in Connection.objects.filter(wg_peer__enabled=True).select_related(
+        for connection in Connection.objects.filter(wg_peer__enabled=True, wg_peer__deleting=False).select_related(
                 "wg_peer__router__wireguardlease"):
             refresh_connection(connection)

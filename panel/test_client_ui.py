@@ -21,23 +21,25 @@ class ClientInterfaceTests(TestCase):
         WireGuardLease.objects.create(router=router, ip="10.77.0.2")
         return WireGuardPeer.objects.create(router=router, public=KEY, registered=True)
 
-    def test_delete_visible_but_blocked_until_wireguard_is_removed(self):
+    def test_delete_uses_one_confirmation_for_all_clients(self):
         router = Router.objects.create(owner=self.owner, name="Lab")
         peer = self.provision(router, "create")
         url = f"/routers/{router.pk}/"
-        for enabled, target in [(False, "wg-management"), (True, "wg-firewall")]:
+        for enabled in (False, True):
             peer.firewall_enabled = enabled
             peer.save()
             page = self.client.get(url, secure=True)
             self.assertContains(page, 'data-modal="client-delete"')
-            self.assertContains(page, f'data-open-section="{target}"')
-            self.assertNotContains(page, f'action="{url}delete/"')
-            self.client.post(url + "delete/", secure=True)
-            self.assertTrue(WireGuardPeer.objects.filter(pk=peer.pk).exists())
-        peer.delete()
-        page = self.client.get(url, secure=True)
-        self.assertContains(page, f'action="{url}delete/"')
-        self.assertContains(page, 'Подтвердить удаление')
+            self.assertContains(page, f'action="{url}delete/"', count=1)
+            self.assertContains(page, 'name="confirm" value="delete-client"')
+            self.assertContains(page, "Подтвердить удаление")
+            self.assertNotContains(page, "Сначала удалите")
+            self.assertEqual(self.client.post(url + "delete/", secure=True).status_code, 400)
+            self.assertTrue(WireGuardPeer.objects.filter(pk=peer.pk, deleting=False).exists())
+        self.client.force_login(User.objects.create_user(username="foreign"))
+        response = self.client.post(url + "delete/", {"confirm": "delete-client"}, secure=True)
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(WireGuardPeer.objects.filter(pk=peer.pk, deleting=False).exists())
 
     def test_wireguard_setup_does_not_save_unrelated_https_fields(self):
         with patch("panel.urls.wireguard.synchronize", side_effect=self.provision):

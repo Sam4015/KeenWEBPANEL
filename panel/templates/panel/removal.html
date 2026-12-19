@@ -1,0 +1,20 @@
+{% extends "panel/base.html" %}
+{% block title %}Удаление клиента{% endblock %}
+{% block content %}
+<div class="narrow">
+  <a class="back-link" href="{% url 'clients' %}">← Клиенты</a>
+  <section class="card">
+    <h1>Удаляем клиента «{{ router.name }}»</h1>
+    <p>Доступ к приложениям закрыт. После отзыва правил панель удалит ключ WireGuard с сервера и оставшиеся данные клиента.</p>
+    <p role="status">{{ peer.firewall_message }}</p>
+    <small>Повторная проверка каждые две минуты. Можно закрыть страницу.</small>
+    {% if peer.permits.exists %}
+      {% if not peer.enabled %}
+        <form method="post" action="{% url 'wg_action' router.pk 'enable' %}">{% csrf_token %}<button class="secondary">Включить туннель для отзыва правил</button></form>
+      {% else %}
+        <p>Оставьте туннель включённым. Если пароль роутера изменился, <a href="{% url 'wg_rci' router.pk %}">обновите доступ RCI</a>.</p>
+      {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
