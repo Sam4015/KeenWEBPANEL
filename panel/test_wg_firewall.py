@@ -1,4 +1,6 @@
 """A stateful router double behind the real TLS, authentication and RCI layers."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from unittest.mock import patch
 
@@ -44,6 +46,7 @@ class FirewallTests(TestCase):
             if handler.headers.get("X-NDMA-TKN") != "private-token" or self.failure == "offline":
                 return handler.send_error(403)
             reply(handler, {"/rci/show/interface": self.devices, "/rci/show/rc/interface": self.config,
+                            "/rci/show/rc/interface/Wireguard1/ip": self.config["Wireguard1"].get("ip", {}),
                             "/rci/show/rc/access-list": self.rows}[handler.path])
 
         def post(handler):
@@ -127,6 +130,22 @@ class FirewallTests(TestCase):
         link.router = Router.objects.create(owner=router.owner, name="Another")
         link.save()
         self.assertEqual(self.client.get(url, secure=True).status_code, 404)
+
+    def test_read_only_app_diagnostic_does_not_disclose_config_or_modify_rules(self):
+        from scripts.diagnose_wg_app import diagnose
+        from .wg_proxy import ProbeResult
+
+        self.config["Other"] = {"ip": False, "password": "do-not-print"}
+        self.app(2222)
+        out = StringIO()
+        with redirect_stdout(out), patch("panel.wg_proxy.probe", return_value=ProbeResult(True)):
+            diagnose("Lab", 2222)
+        self.assertIn("ip/bool", out.getvalue())
+        self.assertIn("Wireguard1", out.getvalue())
+        for secret in ("do-not-print", "private", GROUP["acl"], LAN, VPN):
+            self.assertNotIn(secret, out.getvalue())
+        self.assertFalse(self.commands)
+        self.assertFalse(self.peer.permits.exists())
 
     def test_existing_future_ports_shared_permissions_and_revoke(self):
         manual = self.app(2222)
