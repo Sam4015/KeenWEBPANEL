@@ -21,55 +21,6 @@ if [[ "$SOURCE_REF" != "main" && ! "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then
     exit 2
 fi
 
-# Final verification only. The release was installed by the preceding revision.
-if [[ "$SOURCE_REF" != main ]]; then
-    systemctl is-active --quiet keenetic-panel.service
-    systemctl is-active --quiet keen-wg-check.timer
-    systemctl is-active --quiet keen-wg-proxy.service
-    runuser -u keenetic-webpanel -- /usr/bin/python3 -I -B - <<'PY'
-from contextlib import closing
-from pathlib import Path
-import hashlib
-import sqlite3
-
-files = {'panel/urls.py': '399ebcec7698495028ca9de991f1ca3b2c0ce58bd885da6f125713b94693242d',
-         'panel/wg_firewall.py': '0d55c1538223f2d0a1a76e815d5f161119294098dadc2ca1a3f683b0c709d273',
-         'panel/wg_acl.py': 'e1f50d37ca32b12664d5ab3ccc95e8d121511f10f3628917ee1c1fa60ba97c8f',
-         'panel/wg_proxy.py': '895c1b0c6d12f3be3dee7e7a90fea11684757adf9971f2532ac1ab0f565cc751',
-         'panel/migrations/0018_client_removal_and_wg_rci.py': '30045a44ebad2df93f7c82c98d5dd954c850ad713f282e822d76602be3be5d1c'}
-for name, checksum in files.items():
-    if hashlib.sha256((Path("/srv/keenetic-router-manager") / name).read_bytes()).hexdigest() != checksum:
-        raise SystemExit("Unmatched deployment")
-with closing(sqlite3.connect("file:/var/lib/keenetic-webpanel/data.sqlite3?mode=ro", uri=True)) as db:
-    db.execute("PRAGMA query_only=ON")
-    if db.execute("SELECT max(name) FROM django_migrations WHERE app='panel'").fetchone() != ("0018_client_removal_and_wg_rci",):
-        raise SystemExit("Unmatched migration")
-    print("Release 549af42 confirmed")
-    print("Hub registrations (total, automatic, pending removal):", db.execute(
-        "SELECT count(*),sum(firewall_enabled),sum(deleting) FROM panel_wireguardpeer").fetchone())
-    rows = db.execute("""
-        SELECT a.lan_ip<>'', a.status='online', a.check_message='', p.firewall_enabled,
-               EXISTS(SELECT 1 FROM panel_managedpermit m WHERE m.peer_id=a.peer_id
-                    AND m.destination=coalesce(nullif(a.lan_ip,''),l.ip) AND m.port=a.port AND m.attached),
-               julianday(a.checked_at)>julianday('now','-5 minutes'),
-               EXISTS(SELECT 1 FROM panel_connection c WHERE c.wg_peer_id=p.id AND c.status='online'),
-               CASE WHEN p.firewall_message LIKE '%ручное правило%' THEN 'manual'
-                    WHEN p.firewall_message LIKE '%конфликт правил%' THEN 'conflict'
-                    WHEN p.firewall_message LIKE '%Привязано правил%' THEN 'verified'
-                    WHEN p.firewall_message LIKE '%проверить правила%' THEN 'unverified'
-                    ELSE 'other' END
-        FROM panel_localapp a JOIN panel_wireguardpeer p ON p.id=a.peer_id
-        JOIN panel_wireguardlease l ON p.router_id=l.router_id WHERE a.port=2222
-    """).fetchall()
-    print("Registered services on requested port:", len(rows))
-    for lan, reachable, ok, auto, attached, fresh, rci, rules in rows:
-        print("Service status:", "LAN" if lan else "VPN", "fresh", bool(fresh), "reachable", bool(reachable),
-              "HTTP success or redirect", bool(ok and reachable), "auto", bool(auto),
-              "attached", bool(attached), "RCI", bool(rci), "ACL", rules)
-PY
-    exit 0
-fi
-
 SERVICE_UNIT="keenetic-panel.service"
 SERVICE_USER="$(systemctl show --property=User --value "$SERVICE_UNIT" 2>/dev/null || true)"
 [[ -n "$SERVICE_USER" ]] || SERVICE_USER="root"
