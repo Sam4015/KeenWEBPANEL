@@ -40,6 +40,14 @@ def certificate(path):
 
 
 class Keenetic(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            # A TLS-only enrollment or rejected certificate sends no HTTP request.
+            if hasattr(self, "command") and self.command:
+                raise
+
     def log_message(self, *args):
         pass
 

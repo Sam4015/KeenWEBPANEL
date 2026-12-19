@@ -6,6 +6,7 @@ from aiohttp import ClientSession, TCPConnector
 from aiohttp.test_utils import TestServer
 from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
 
 from . import wg_proxy, wg_transport
 from .models import Connection, ProxyGrant, Router, User, WireGuardLease, WireGuardPeer
@@ -55,7 +56,7 @@ class ShortcutTests(TransactionTestCase):
 
     def test_rci_required_and_owner_only(self):
         self.rci.delete()
-        self.assertContains(self.client.get(self.add, secure=True), "Настроить RCI")
+        self.assertContains(self.client.get(self.add, secure=True), f'href="{self.base}access/">Подключить управление')
         self.assertEqual(self.client.post(self.add, {"name": "K"}, secure=True).status_code, 200)
         self.assertFalse(self.peer.apps.exists())
         self.client.force_login(User.objects.create_user(username="other"))
@@ -104,10 +105,30 @@ class ShortcutTests(TransactionTestCase):
         self.assertNotIn("sid", ProxyGrant.objects.get().encrypted_session)
         self.assertTrue(ProxyGrant.objects.get().encrypted_session)
 
+    def test_pinned_router_health_login_and_session_reject_changed_certificate(self):
+        self.peer.handshake = self.peer.checked_at = timezone.now()
+        self.peer.save()
+        with tls_router() as server:
+            self.rci.endpoint = wg_transport.auto_endpoint(self.peer)
+            self.rci.wg_tls_pin = wg_transport.read_peer_pin(self.peer)
+            self.rci.save()
+            app = self.add_shortcut(auto="on")
+            html = self.open(app).content.decode()
+            host = re.search('action="https://([^/]+)', html)[1]
+            ticket = re.search('name="ticket" value="([^"]+)"', html)[1]
+            app_target(app)
+            async_to_sync(self.browser)(app, host, ticket)
+            self.assertEqual(set(server.destinations), {("10.77.0.2", 443)})
+            self.assertEqual(set(server.names), {None})
+        with tls_router() as changed, patch.object(wg_proxy, "device_socket", wg_transport.device_socket):
+            self.assertFalse(async_to_sync(wg_proxy.probe)(app))
+            self.assertEqual(changed.requests, [])
+
     async def browser(self, app, host, ticket):
         ctx = ssl.create_default_context()
         def connector(**kwargs):
-            return TCPConnector(ssl=ctx, **kwargs)
+            kwargs.setdefault("ssl", ctx)
+            return TCPConnector(**kwargs)
         async with TestServer(wg_proxy.application(), host="127.0.0.1") as gateway, ClientSession() as browser:
             with patch.object(wg_proxy, "TCPConnector", connector), patch.object(
                     wg_proxy, "device_socket", wg_transport.device_socket):

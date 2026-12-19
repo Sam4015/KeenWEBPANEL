@@ -2,7 +2,7 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block crumb %}Карточка клиента{% endblock %}
 {% block content %}
-<div class="client-page"{% if peer %} data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
+<div class="client-page"{% if peer %} {% if wg_connection.wg_tls_pin == "pending" %}data-await-access="{{ wg_connection.pk }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
   <div class="between back-row">
     <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
     <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название клиента"><svg><use href="#i-edit"/></svg></button>
@@ -24,7 +24,7 @@
           <div data-before-join><strong>Подключите роутер к WireGuard</strong>
             <p>Импортируйте файл на Keenetic и включите туннель. Панель обнаружит подключение автоматически.</p>
           </div>
-          <p data-after-join hidden>Первое подключение подтверждено. {% if not wg_connection %}<a href="#channels">Настроить управление через RCI</a>{% else %}<a href="#channels">Проверить состояние WireGuard</a>{% endif %}</p>
+          <p data-after-join hidden>Первое подключение подтверждено. {% if not wg_connection %}<a href="#channels">Подключить управление</a>{% else %}<a href="#channels">Проверить состояние WireGuard</a>{% endif %}</p>
           {% include "panel/download.html" %}
         </div>
       {% elif routes %}
@@ -41,10 +41,14 @@
         </select><svg><use href="#i-down"/></svg></label>
         {% else %}<span class="route-label">{{ routes.0.label }}</span>{% endif %}
       </div>
+      {% elif peer and wg_connection.endpoint|slice:":7" == "http://" and wg_connection.status == "offline" %}
+        <a class="primary wide" href="{% url 'wg_access' router.pk %}">Перейти на HTTPS</a>
+      {% elif peer and wg_connection.wg_tls_pin == "pending" %}
+        <a class="primary wide" href="{% url 'wg_access' router.pk %}">Проверить настройки доступа</a>
       {% elif peer and wg_connection %}
         <a class="primary wide" href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить Keenetic</a>
       {% elif peer %}
-        <a class="primary wide" href="{% url 'wg_rci' router.pk %}">Настроить управление через RCI</a>
+        <a class="primary wide" href="{% url 'wg_access' router.pk %}">Подключить управление</a>
       {% else %}
         <a class="primary wide" href="#channels">Настроить доступ</a>
       {% endif %}

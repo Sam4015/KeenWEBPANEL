@@ -84,12 +84,13 @@ if (clientDialog) {
     first.hidden = next;
     second.hidden = !next;
     https.disabled = https.hidden = !next || wg;
-    form.querySelector("[data-wg-intro]").hidden = !wg;
+    const intro = form.querySelector("[data-wg-intro]");
+    intro.hidden = intro.disabled = !next || !wg;
     if (form.elements.allow_rules) form.elements.allow_rules.disabled = !next || !wg;
     form.querySelector("[data-setup-title]").textContent = (wg ? "WireGuard" : "HTTPS") + " · " + name.value;
     showCredentials();
     clientDialog.scrollTop = 0;
-    if (clientDialog.open) (next ? (wg ? form.querySelector("[type=submit]") : form.elements.endpoint) : name)?.focus();
+    if (clientDialog.open) (next ? (wg ? form.elements.wg_password : form.elements.endpoint) : name)?.focus();
   }
   function proceed() {
     name.value = name.value.trim();
@@ -322,6 +323,12 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
     write(element.querySelector("span"), label);
   }
   function updateTunnel(live) {
+    // Replace the setup instructions and empty metrics once after first login.
+    if (card.dataset.awaitAccess && live.connections[card.dataset.awaitAccess]?.status === "online"
+        && !document.querySelector("dialog[open]") && !card.contains(document.activeElement)) {
+      location.reload();
+      return;
+    }
     badge(tunnel, live.tunnel, live.tunnel_label);
     badge(card.querySelector("[data-live-client]"), live.state, live.state === "unknown" ? "Нет данных" : live.label);
     card.querySelector("[data-live-partial]").hidden = !live.partial;

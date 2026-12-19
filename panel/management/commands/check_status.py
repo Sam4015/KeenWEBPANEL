@@ -17,13 +17,13 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from panel.models import Connection
-from panel.wg_transport import handlers as transport_handlers, valid_endpoint
+from panel.wg_transport import enroll, handlers as transport_handlers, valid_endpoint
 from panel.secrets import decrypt_secret
 from panel.wg_auth import keenetic_response
 
 
-def https_opener(endpoint="", username="", password="", auth_method="digest", *, peer_ip=None):
-    handlers = transport_handlers(endpoint, peer_ip)
+def https_opener(endpoint="", username="", password="", auth_method="digest", *, peer_ip=None, pin=""):
+    handlers = transport_handlers(endpoint, peer_ip, pin)
     if auth_method == "token" and password:
         opener = build_opener(*handlers)
         opener.addheaders.append(("X-NDMA-TKN", password))
@@ -44,10 +44,10 @@ def _rci_url(connection, path):
     return _endpoint_url(connection.endpoint, path)
 
 
-def password_opener(endpoint, username, password, *, peer_ip=None):
+def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
     """Use Keenetic's interactive RCI password challenge, with legacy Digest fallback."""
     cookies = CookieJar()
-    opener = build_opener(*transport_handlers(endpoint, peer_ip), HTTPCookieProcessor(cookies))
+    opener = build_opener(*transport_handlers(endpoint, peer_ip, pin), HTTPCookieProcessor(cookies))
     auth_url = _endpoint_url(endpoint, "/auth")
     try:
         challenge_response = opener.open(auth_url, timeout=15)
@@ -62,7 +62,7 @@ def password_opener(endpoint, username, password, *, peer_ip=None):
         realm = headers.get("X-NDM-Realm", "")
         challenge = headers.get("X-NDM-Challenge", "")
     if not realm or not challenge:
-        return https_opener(endpoint, username, password, "digest", peer_ip=peer_ip)
+        return https_opener(endpoint, username, password, "digest", peer_ip=peer_ip, pin=pin)
 
     response_hash = keenetic_response(username, password, realm, challenge)
     request = Request(
@@ -80,14 +80,28 @@ def connection_opener(connection):
         raise OSError("Invalid RCI endpoint")
     password = decrypt_secret(connection.password.removeprefix("fernet$")) if connection.password else ""
     peer_ip = connection.wg_peer.ip if connection.wg_peer_id else None
+    options = {"peer_ip": peer_ip}
+    if connection.wg_tls_pin:
+        options["pin"] = connection.wg_tls_pin
     if connection.auth_method == "token":
-        return https_opener(connection.endpoint, connection.username, password, "token", peer_ip=peer_ip)
+        return https_opener(connection.endpoint, connection.username, password, "token", **options)
     if connection.username and password:
-        return password_opener(connection.endpoint, connection.username, password, peer_ip=peer_ip)
-    return https_opener(connection.endpoint, peer_ip=peer_ip)
+        return password_opener(connection.endpoint, connection.username, password, **options)
+    return https_opener(connection.endpoint, **options)
 
 
 def probe_connection(connection):
+    if connection.wg_tls_pin == "pending":
+        try:
+            enroll(connection)
+        except (OSError, ValueError) as error:
+            if isinstance(error, ssl.SSLCertVerificationError):
+                connection.diagnostic_message = "Проверьте срок действия сертификата HTTPS на роутере."
+            elif connection.wg_peer.tunnel[0] != "online":
+                connection.diagnostic_message = "Ожидаем подключения WireGuard. Управление настроится автоматически."
+            else:
+                connection.diagnostic_message = "Нет доступа к HTTPS через WireGuard. Проверьте порт 443 и разрешения на роутере."
+            return False, ""
     endpoint = urlsplit(connection.endpoint)
     if not valid_endpoint(connection, endpoint):
         return False, ""
@@ -105,7 +119,7 @@ def probe_connection(connection):
             detail = error.headers.get("X-Detail", "") if error.headers else ""
             if error.code == 403 and "0x1210" in detail:
                 connection.diagnostic_message = (
-                    "Keenetic отклонил HTTP (403/0x1210). Настройте HTTPS для RCI через WireGuard."
+                    "Keenetic отклонил HTTP (403/0x1210). Выберите «Перейти на HTTPS» в разделе WireGuard."
                     if endpoint.scheme == "http" else
                     "Keenetic отклонил HTTPS (403/0x1210). Проверьте доступ к управлению через WireGuard."
                 )
@@ -117,7 +131,11 @@ def probe_connection(connection):
     except (OSError, ValueError) as error:
         reason = getattr(error, "reason", error)
         if connection.wg_peer_id and isinstance(reason, ssl.SSLCertVerificationError):
-            connection.diagnostic_message = "Сертификат HTTPS не прошёл проверку. Проверьте домен роутера, срок и цепочку доверия."
+            connection.diagnostic_message = (
+                "Сертификат HTTPS изменился или истёк. Проверьте сертификат в настройках доступа."
+                if connection.wg_tls_pin else
+                "Сертификат HTTPS не прошёл проверку. Проверьте домен роутера, срок и цепочку доверия."
+            )
         elif connection.wg_peer_id and isinstance(reason, ssl.SSLError):
             connection.diagnostic_message = "Ошибка TLS. Проверьте, что на выбранном порту роутера включён HTTPS."
         return False, ""
@@ -434,6 +452,8 @@ def refresh_connection(connection):
     connection.diagnostic_message = ""
     online, version = probe_connection(connection)
     connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
+    if connection.wg_tls_pin == "pending" and connection.wg_peer_id and not connection.wg_peer.handshake:
+        connection.status = Connection.Status.UNKNOWN
     connection.checked_at = now
     update_fields = ["status", "checked_at"]
     if version:

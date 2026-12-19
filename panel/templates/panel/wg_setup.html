@@ -3,10 +3,10 @@
   {% if rci_sources %}
     {% if peer and rci_sources|length == 1 %}
       <input type="hidden" name="rci_source" value="{{ rci_sources.0.value }}">
-      <strong>Настроить RCI через WireGuard</strong>
+      <strong>Подключить управление</strong>
       <p>Использовать данные входа от <b>{{ rci_sources.0.host }}</b>?</p>
     {% else %}
-      <label>Данные для HTTPS RCI
+      <label>Сохранённый вход в Keenetic
         <select name="rci_source"{% if peer %} required{% endif %} autocomplete="off">
           <option value="">{% if peer %}Выберите подключение{% else %}Настроить позже{% endif %}</option>
           {% for source in rci_sources %}<option value="{{ source.value }}">{{ source.host }} · {{ source.name }}</option>{% endfor %}
@@ -14,6 +14,10 @@
       </label>
     {% endif %}
     <small>Панель скопирует выбранные данные один раз. Подключение пойдёт через туннель с проверкой сертификата роутера.</small>
+  {% elif not peer %}
+    <label>Логин Keenetic<input name="wg_username" maxlength="150" value="admin" autocomplete="off"></label>
+    <label>Пароль Keenetic<input type="password" maxlength="255" name="wg_password" autocomplete="new-password"></label>
+    <small>Без пароля создадим только туннель. Для управления запомним первый сертификат HTTPS через WireGuard.</small>
   {% endif %}
   {% if not peer.firewall_enabled and not peer.permits.exists %}{% include "panel/rule_consent.html" %}{% endif %}
   <button class="primary wide">{% if peer %}Использовать сохранённый вход{% else %}Создать WireGuard{% endif %}</button>

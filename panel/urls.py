@@ -15,6 +15,7 @@ from django.http import HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_POST
 from .forms import AccountPasswordForm, ClientCreateForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm, RouterNameForm
 from .management.commands.check_status import (
@@ -33,7 +34,7 @@ def must_rotate(view):
             return redirect("change_password")
         # A stale tab must not issue new grants or re-enable automation during removal.
         route = request.resolver_match.url_name
-        if ("pk" in kwargs and route not in {"router", "router_delete", "wg_rci", "wg_app_statuses"}
+        if ("pk" in kwargs and route not in {"router", "router_delete", "wg_rci", "wg_access", "wg_app_statuses"}
                 and not (route == "wg_action" and kwargs.get("operation") == "enable")
                 and WireGuardPeer.objects.filter(router_id=kwargs["pk"], router__owner=request.user,
                                                  deleting=True).exists()):
@@ -291,6 +292,7 @@ def panel_access_delete(request, pk, panel_pk):
 
 
 @must_rotate
+@sensitive_post_parameters("wg_password", "password")
 def router_add(request):
     if request.method == "GET":
         return redirect(f"{reverse('routers')}?open=1")
@@ -304,14 +306,17 @@ def router_add(request):
             messages.error(request, "WireGuard на сервере не настроен.")
             return redirect("routers")
         name = RouterNameForm(request.POST)
-        if not name.is_valid():
+        login = wg_setup.RouterLogin(request.POST, auto_id="new_%s", use_required_attribute=False) if request.POST.get("wg_password") else None
+        if not name.is_valid() or (login and not login.is_valid()):
             return render(request, "panel/routers.html", {
                 "wg_name_error": name["name"].errors, "client_create_auto_open": True,
-                "client_create_form": ClientCreateForm(initial={"method": "direct"}, auto_id="new_%s"),
+                "wg_login_form": login or wg_setup.RouterLogin(auto_id="new_%s", use_required_attribute=False),
+                "client_create_form": ClientCreateForm(initial={
+                    "method": "direct", "name": name.cleaned_data.get("name", "")}, auto_id="new_%s"),
             })
         router = Router.objects.create(owner=request.user, name=name.cleaned_data["name"])
         try:
-            wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True))
+            wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True, login=login))
         except wireguard.HubError as exc:
             messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
         return redirect(reverse("router", args=[router.pk]) + "?setup=wg")
@@ -686,6 +691,7 @@ def settings_view(request):
 
 
 urlpatterns = [
+    path("routers/<int:pk>/wg/access/", must_rotate(wg_views.access), name="wg_access"),
     path("routers/<int:pk>/wg/rci/", must_rotate(wg_views.rci), name="wg_rci"),
     path("routers/<int:pk>/wg/apps/status/", must_rotate(wg_views.app_statuses), name="wg_app_statuses"),
     path("panels/apps/status/", must_rotate(wg_views.app_statuses), name="all_app_statuses"),

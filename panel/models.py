@@ -175,6 +175,8 @@ class Connection(models.Model):
     router = models.ForeignKey(Router, related_name="connections", on_delete=models.CASCADE)
     wg_peer = models.OneToOneField(WireGuardPeer, null=True, blank=True,
                                      related_name="rci", on_delete=models.CASCADE)
+    # Empty for ordinary profiles, "pending" for first contact, then SHA-256 of the TLS leaf.
+    wg_tls_pin = models.CharField(max_length=64, blank=True, editable=False)
     name = models.CharField("Название подключения", max_length=100)
     method = models.CharField("Способ", max_length=10, choices=Method.choices)
     endpoint = models.URLField("Адрес интерфейса Keenetic", max_length=300)

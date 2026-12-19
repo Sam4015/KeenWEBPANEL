@@ -203,6 +203,37 @@ class FirewallTests(TestCase):
         self.assertEqual(len(self.commands), 2)
         self.assertTrue(self.peer.permits.exists())
 
+    def test_auto_https_create_and_revoke_with_empty_router_and_isolated_slot(self):
+        from .wg_transport import auto_endpoint, read_peer_pin
+
+        self.peer.checked_at = self.peer.handshake = timezone.now()
+        self.peer.save()
+        self.rci.endpoint = auto_endpoint(self.peer)
+        self.rci.wg_tls_pin = read_peer_pin(self.peer)
+        self.rci.save()
+        self.rows.clear()
+        self.groups.clear()
+        self.empty_acl = {}
+        self.app(2222)
+        self.toggle()
+        self.sync()
+        self.assertTrue(self.peer.permits.get().attached)
+        self.assertEqual(len(self.commands), 2)
+        pin = self.rci.wg_tls_pin
+        self.rci.wg_tls_pin = "0"*64
+        self.rci.save()
+        self.toggle(False)
+        self.sync()
+        self.assertEqual(len(self.commands), 2)
+        self.assertTrue(self.peer.permits.exists())
+        self.rci.wg_tls_pin = pin
+        self.rci.save()
+        self.sync()
+        self.assertFalse(self.peer.permits.exists())
+        self.assertEqual(len(self.commands), 4)
+        self.assertEqual(set(self.server.destinations), {(VPN, 443)})
+        self.assertEqual(set(self.server.names), {None})
+
     def test_explicit_internal_http_is_pinned_and_can_manage_rules(self):
         self.toggle()
         self.app(2000)

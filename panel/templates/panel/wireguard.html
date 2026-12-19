@@ -11,7 +11,11 @@
     <div class="wg-actions">
       {% if peer.handshake or routes or not peer.enabled %}{% include "panel/download.html" %}{% endif %}
       <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>
-      <a class="secondary button-link" href="{% url 'wg_rci' router.pk %}">Настроить RCI</a>
+      {% if not wg_connection or wg_connection.wg_tls_pin or wg_connection.endpoint|slice:":7" == "http://" %}
+        <a class="secondary button-link" href="{% url 'wg_access' router.pk %}">{% if wg_connection.endpoint|slice:":7" == "http://" %}Перейти на HTTPS{% else %}Доступ к роутеру{% endif %}</a>
+      {% else %}
+        <a class="secondary button-link" href="{% url 'wg_rci' router.pk %}">Изменить доступ</a>
+      {% endif %}
     </div>
     <details class="action-fold" id="wg-management"><summary>Управление туннелем</summary>
     <div class="wg-actions">
@@ -44,6 +48,6 @@
           <button class="secondary" name="confirm" value="firewall-on">Включить управление правилами</button>
         </form>
       {% else %}
-        <a class="client-manage" href="{% url 'wg_rci' router.pk %}">Настроить RCI для управления правилами</a>
+        <a class="client-manage" href="{% url 'wg_access' router.pk %}">Подключить управление</a>
       {% endif %}
     </details>

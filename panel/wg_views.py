@@ -25,7 +25,7 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending
 from .wg_health import enqueue_checks, status_data
-from .wg_transport import ROUTER_MODES, app_target, router_autologin, router_endpoint
+from .wg_transport import ROUTER_MODES, read_peer_pin, valid_pin, app_target, router_autologin, router_endpoint
 from .wireguard import HubError, client_config, network, slot, synchronize
 
 
@@ -102,6 +102,7 @@ def firewall(request, router, enable):
 @require_POST
 @never_cache
 @sensitive_variables()
+@sensitive_post_parameters("wg_password")
 @serialized
 def action(request, pk, operation):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
@@ -121,7 +122,10 @@ def action(request, pk, operation):
             messages.success(request, "Данные HTTPS RCI сохранены. Фоновая проверка обычно занимает до двух минут.")
             return redirect("router", pk=pk)
         if operation == "create":
-            synchronize(router, operation, **wg_setup.creation_options(request.POST))
+            login = wg_setup.RouterLogin(request.POST) if request.POST.get("wg_password") else None
+            if login and not login.is_valid():
+                raise HubError("Проверьте логин и пароль Keenetic.")
+            synchronize(router, operation, **wg_setup.creation_options(request.POST, login=login))
             messages.success(request, "WireGuard создан. Скачайте конфигурацию и импортируйте её на роутер.")
             return redirect(reverse("router", args=[pk]) + "?setup=wg#channels")
         elif operation in {"download", "refresh"}:
@@ -143,6 +147,100 @@ def action(request, pk, operation):
         messages.error(request, str(exc))
     except InvalidToken:
         messages.error(request, "Не удалось расшифровать ключ. Проверьте резервную копию секрета панели.")
+    return redirect("router", pk=pk)
+
+
+def revoke_shortcuts(peer):
+    shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
+    ProxyGrant.objects.filter(app__in=shortcuts).delete()
+    shortcuts.update(login_mode=LocalApp.LoginMode.ROUTER, status="unknown", checked_at=None,
+                     check_message="", check_started_at=None)
+
+
+@never_cache
+@sensitive_post_parameters("wg_password")
+@sensitive_variables()
+@serialized
+def access(request, pk):
+    """Automatic HTTPS for existing clients. Never replace a working profile on a failed switch."""
+    from .management.commands.check_status import probe_connection
+
+    peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
+    current = getattr(peer, "rci", None)
+    if current and not current.wg_tls_pin and current.endpoint.startswith("https://"):
+        return redirect("wg_rci", pk=pk)
+    saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
+    pinned = bool(current and valid_pin(current.wg_tls_pin))
+    action = request.POST.get("access")
+    form = wg_setup.RouterLogin(request.POST if action == "password" else None,
+                                 initial={"wg_username": (current and current.username) or "admin"})
+    context = {"router": peer.router, "login": form, "saved": saved,
+               "pin": current.wg_tls_pin if pinned else ""}
+
+    def show():
+        return render(request, "panel/access.html", context)
+
+    if request.method != "POST":
+        return show()
+    if action in ("inspect", "replace") and pinned:
+        try:
+            candidate = read_peer_pin(peer)
+        except (OSError, ValueError):
+            messages.error(request, "Сертификат недоступен или просрочен. Проверьте туннель и HTTPS на роутере.")
+            return show()
+        if candidate == current.wg_tls_pin:
+            messages.info(request, "Сертификат совпадает с сохранённым.")
+            return show()
+        if action == "inspect":
+            context["candidate"] = candidate
+            return show()
+        if request.POST.get("previous") != current.wg_tls_pin or request.POST.get("candidate") != candidate:
+            return HttpResponseBadRequest("Сертификат изменился. Повторите проверку.")
+        with transaction.atomic():
+            revoke_shortcuts(peer)
+            current.wg_tls_pin = candidate
+            current.checked_at = None
+            current.status = "unknown"
+            current.diagnostic_message = ""
+            current.save(update_fields=["wg_tls_pin", "checked_at", "status", "diagnostic_message"])
+    else:
+        if action == "reuse" and saved:
+            credentials = {field: getattr(current, field) for field in ("username", "password", "auth_method")}
+        elif action == "password" and form.is_valid():
+            credentials = form.credentials()
+        else:
+            return show()
+        profile = wg_setup.auto_profile(peer, credentials)
+        if saved:
+            # Check HTTPS on the same peer before changing the old HTTP profile.
+            try:
+                profile["wg_tls_pin"] = read_peer_pin(peer)
+                test = Connection(**profile)
+                ok, _ = probe_connection(test)
+            except (OSError, ValueError, InvalidToken):
+                ok = False
+            if not ok:
+                messages.error(request, "Не удалось подтвердить вход по HTTPS. Старые настройки сохранены. Проверьте доступ к порту 443 и данные входа.")
+                return show()
+        with transaction.atomic():
+            if saved:
+                shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
+                if shortcuts.exists():
+                    if shortcuts.count() != 1 or peer.apps.exclude(login_mode__in=ROUTER_MODES).filter(
+                            lan_ip="", scheme="https", port=443).exists():
+                        messages.error(request, "Порт 443 занят другим приложением. Проверьте приложения в карточке. Настройки не изменены.")
+                        return show()
+                    shortcuts.update(scheme="https", port=443)
+            elif current and current.wg_tls_pin:
+                # A password change must never reset a concurrently enrolled certificate.
+                profile.pop("wg_tls_pin")
+            revoke_shortcuts(peer)
+            peer.firewall_http = False
+            peer.save(update_fields=["firewall_http"])
+            Connection.objects.update_or_create(wg_peer=peer, defaults={
+                **profile, "status": "unknown", "checked_at": None, "diagnostic_message": ""})
+    pending(peer)
+    messages.success(request, "Доступ сохранён. Панель проверит подключение автоматически в течение двух минут.")
     return redirect("router", pk=pk)
 
 
@@ -185,7 +283,7 @@ def rci(request, pk):
     if hasattr(peer, "rci"):
         url = urlsplit(peer.rci.endpoint)
         initial = {
-            "scheme": url.scheme, "port": url.port, "hostname": url.hostname if url.scheme == "https" else "",
+            "scheme": url.scheme, "port": url.port, "hostname": url.hostname if url.scheme == "https" and not peer.rci.wg_tls_pin else "",
             "auth_method": peer.rci.auth_method, "username": peer.rci.username,
         }
     post = request.POST if request.method == "POST" else None
@@ -204,11 +302,9 @@ def rci(request, pk):
             shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
             if shortcuts.filter(login_mode=LocalApp.LoginMode.ROUTER_AUTO).exists():
                 messages.info(request, "Данные управления обновлены. Включите автовход заново в настройках приложения Keenetic.")
-            ProxyGrant.objects.filter(app__in=shortcuts).delete()
-            shortcuts.update(login_mode=LocalApp.LoginMode.ROUTER, status="unknown", checked_at=None,
-                             check_message="", check_started_at=None)
+            revoke_shortcuts(peer)
             Connection.objects.update_or_create(wg_peer=peer, defaults={
-                "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
+                "wg_tls_pin": "", "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
                 "auth_method": data["auth_method"], "username": data["username"],
                 "password": "fernet$" + encrypt_secret(data["password"]),
                 "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",

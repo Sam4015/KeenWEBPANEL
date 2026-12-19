@@ -12,7 +12,7 @@
       {% if not peer.enabled %}
         <form method="post" action="{% url 'wg_action' router.pk 'enable' %}">{% csrf_token %}<button class="secondary">Включить туннель для отзыва правил</button></form>
       {% else %}
-        <p>Оставьте туннель включённым. Если пароль роутера изменился, <a href="{% url 'wg_rci' router.pk %}">обновите доступ RCI</a>.</p>
+        <p>Оставьте туннель включённым. Если пароль роутера изменился, <a href="{% url 'wg_access' router.pk %}">обновите доступ RCI</a>.</p>
       {% endif %}
     {% endif %}
   </section>

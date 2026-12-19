@@ -1,14 +1,19 @@
 """Pin WireGuard RCI sockets to the router, independently of the TLS name."""
+import hashlib
 import http.client
+import re
+import secrets
 import socket
 import ssl
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
+from cryptography import x509
 from django.conf import settings
+from django.utils import timezone
 
-from .models import DOMAIN_RE, LocalApp
+from .models import Connection, DOMAIN_RE, LocalApp
 from .wireguard import HubError, network, slot
 
 
@@ -37,6 +42,10 @@ def router_endpoint(peer):
         return None
     try:
         url = urlsplit(rci.endpoint)
+        if rci.wg_tls_pin:
+            if valid_pin(rci.wg_tls_pin) and rci.endpoint == auto_endpoint(peer):
+                return url
+            return None
         if url.scheme == "https" and DOMAIN_RE.fullmatch(url.hostname or ""):
             host = url.hostname
         elif url.scheme == "http":
@@ -70,12 +79,15 @@ def app_target(app):
 
 def valid_endpoint(connection, url):
     if not connection.wg_peer_id:
-        return bool(url.scheme == "https" and url.hostname and url.username is None and url.password is None)
+        return not connection.wg_tls_pin and bool(
+            url.scheme == "https" and url.hostname and url.username is None and url.password is None)
     try:
         peer = connection.wg_peer
         if connection.router_id != peer.router_id or not connection.password or not url.port:
             return False
         expected = target(peer, url.scheme, url.port)
+        if connection.wg_tls_pin:
+            return valid_pin(connection.wg_tls_pin) and connection.endpoint == auto_endpoint(peer)
         if url.scheme == "https":
             if not DOMAIN_RE.fullmatch(url.hostname or ""):
                 return False
@@ -105,13 +117,88 @@ def device_socket(peer_ip=None):
         raise
 
 
+def auto_endpoint(peer):
+    return f"https://{peer.ip}:443"
+
+
+def valid_pin(value):
+    return bool(re.fullmatch(r"[a-f0-9]{64}", value))
+
+
+def pin_context():
+    # Trust is derived from the authenticated WireGuard peer and exact leaf
+    # fingerprint, not public DNS. No HTTP bytes until connect() checks the pin.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def fingerprint(der):
+    cert = x509.load_der_x509_certificate(der)
+    if not cert.not_valid_before_utc <= timezone.now() <= cert.not_valid_after_utc:
+        raise ssl.SSLCertVerificationError("Certificate outside validity period")
+    return hashlib.sha256(der).hexdigest()
+
+
+def read_peer_pin(peer):
+    """TLS handshake only. No credentials, proxy, DNS, HTTP or redirects."""
+    if peer.tunnel[0] != "online" or target(peer, "https", 443) != auto_endpoint(peer):
+        raise OSError("Waiting for WireGuard")
+    with (device_socket(peer.ip) if settings.WG_LAN_SLOTS else device_socket()) as sock:
+        sock.settimeout(5)
+        sock.connect((peer.ip, 443))
+        with pin_context().wrap_socket(sock, server_hostname=peer.ip) as channel:
+            return fingerprint(channel.getpeercert(binary_form=True))
+
+
+def enroll(connection):
+    if not connection.wg_peer_id or connection.wg_tls_pin != "pending":
+        return
+    peer = connection.wg_peer
+    if (peer.deleting or peer.router_id != connection.router_id or connection.endpoint != auto_endpoint(peer)
+            or peer.tunnel[0] != "online"):
+        raise OSError("Waiting for WireGuard")
+    pin = read_peer_pin(peer)
+    # A parallel check, changed credentials, deletion or rotation wins over this probe.
+    updated = Connection.objects.filter(
+        pk=connection.pk, wg_peer_id=peer.pk, wg_peer__public=peer.public, wg_peer__deleting=False,
+        wg_peer__enabled=True, wg_peer__registered=True, endpoint=connection.endpoint,
+        password=connection.password, wg_tls_pin="pending").update(wg_tls_pin=pin)
+    if not updated:
+        raise OSError("Stale enrollment")
+    connection.wg_tls_pin = pin
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *args, pin, **kwargs):
+        self.pin = pin
+        super().__init__(*args, **kwargs)
+
+    def connect(self):
+        super().connect()
+        try:
+            actual = fingerprint(self.sock.getpeercert(binary_form=True))
+            if not secrets.compare_digest(actual, self.pin):
+                raise ssl.SSLCertVerificationError("WireGuard certificate changed")
+        except Exception:
+            self.close()
+            raise
+
+
 class PeerHandler(HTTPSHandler, HTTPHandler):
     """Replace both default handlers so an opener cannot leave this origin."""
 
-    def __init__(self, endpoint, peer_ip):
+    def __init__(self, endpoint, peer_ip, pin=""):
         self.origin = urlsplit(endpoint)
         self.peer_ip = peer_ip
-        super().__init__(context=ssl.create_default_context() if self.origin.scheme == "https" else None)
+        self.pin = pin
+        if pin:
+            if not valid_pin(pin) or endpoint != f"https://{peer_ip}:443":
+                raise OSError("Unexpected TLS pin")
+            super().__init__(context=pin_context())
+        else:
+            super().__init__(context=ssl.create_default_context() if self.origin.scheme == "https" else None)
 
     def http_open(self, request):
         if request.type != self.origin.scheme or request.host != self.origin.netloc:
@@ -123,7 +210,9 @@ class PeerHandler(HTTPSHandler, HTTPHandler):
     def connection(self, host, **kwargs):
         # Keep the original name for Host, SNI, cookies and certificate checks.
         # Only the TCP dial changes. Never look up the name or use a proxy.
-        if self.origin.scheme == "https":
+        if self.pin:
+            conn = PinnedHTTPS(host, context=self._context, pin=self.pin, **kwargs)
+        elif self.origin.scheme == "https":
             conn = http.client.HTTPSConnection(host, context=self._context, **kwargs)
         else:
             conn = http.client.HTTPConnection(host, **kwargs)
@@ -173,9 +262,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def handlers(endpoint, peer_ip=None):
+def handlers(endpoint, peer_ip=None, pin=""):
     if peer_ip is not None:
-        return [ProxyHandler({}), PeerHandler(endpoint, peer_ip), NoRedirect()]
+        return [ProxyHandler({}), PeerHandler(endpoint, peer_ip, pin), NoRedirect()]
     if endpoint.startswith("http://"):
         raise OSError("HTTP requires a WireGuard peer")
     if settings.WG_ENDPOINT:

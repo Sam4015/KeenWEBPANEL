@@ -69,6 +69,8 @@ def reconcile(peer):
         return "Нет приложений для настройки." if peer.firewall_enabled else "Управляемых правил нет."
     if not peer.enabled or not peer.registered:
         raise FirewallError("Туннель недоступен. Сверка и отзыв разрешений отложены.")
+    if hasattr(peer, "rci") and peer.rci.wg_tls_pin == "pending":
+        return "Ожидаем первого подключения к Keenetic по HTTPS через WireGuard."
     source = str(network()[1])
     api = RouterACL(peer)
     # Revocations precede new access. Never silently migrate to a different

@@ -2,7 +2,7 @@
   <div class="between"><h2 id="create-title">Новый клиент</h2>
     <button class="square" type="button" aria-label="Закрыть" data-close-client-dialog data-return-to-overview="{% url 'overview' %}"><svg><use href="#i-close"/></svg></button>
   </div>
-  <form method="post" action="{% url 'router_add' %}" class="client-create-form" data-create{% if form.errors and form.endpoint %} data-retry{% endif %}>
+  <form method="post" action="{% url 'router_add' %}" class="client-create-form" data-create{% if form.errors and form.endpoint or wg_login_form.errors %} data-retry{% endif %}>
     {% csrf_token %}
     {% if form.craze_domain %}
       {{ form.as_p }}<button class="primary wide">Создать клиента</button>
@@ -29,11 +29,12 @@
     <div data-second hidden>
       <button type="button" class="back-link" data-prev>← Изменить способ</button>
       <h3 data-setup-title></h3>
-      <div data-wg-intro>
-        <p>Скачайте конфигурацию из карточки, импортируйте её на роутер и включите туннель. Статус обновится автоматически.</p>
-        <p>Для управления через RCI один раз введите логин и пароль роутера или токен. WireGuard не передаёт эти данные.</p>
+      <fieldset data-wg-intro disabled>
+        <p>Введите данные роутера один раз. После импорта конфига панель сама подключится через WireGuard.</p>
+        {{ wg_login_form.as_p }}
+        <small>Без пароля создадим только туннель. Для управления панель запомнит первый сертификат HTTPS роутера внутри туннеля.</small>
         {% include "panel/rule_consent.html" %}
-      </div>
+      </fieldset>
       <fieldset data-https-fields disabled>
         {{ form.method }}
         <p>{{ form.endpoint.label_tag }}{{ form.endpoint }}{{ form.endpoint.errors }}</p>

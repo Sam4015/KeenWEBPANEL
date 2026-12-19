@@ -10,8 +10,15 @@ class Command(BaseCommand):
     help = "Probe local services and RCI separately from peer handshakes."
 
     def handle(self, *args, **options):
-        sync_firewalls()
-        refresh_apps()
-        for connection in Connection.objects.filter(wg_peer__enabled=True, wg_peer__deleting=False).select_related(
-                "wg_peer__router__wireguardlease"):
+        # Do not delay pending revocations behind ordinary router diagnostics.
+        profiles = Connection.objects.filter(wg_peer__enabled=True, wg_peer__deleting=False).select_related(
+            "wg_peer__router__wireguardlease")
+        pending = list(profiles.filter(wg_tls_pin="pending"))
+        try:
+            for connection in pending:
+                refresh_connection(connection)
+        finally:
+            sync_firewalls()
+            refresh_apps()
+        for connection in profiles.exclude(pk__in=[c.pk for c in pending]):
             refresh_connection(connection)

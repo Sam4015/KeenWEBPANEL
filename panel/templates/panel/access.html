@@ -1,0 +1,44 @@
+{% extends "panel/base.html" %}
+{% block title %}Доступ к роутеру{% endblock %}
+{% block content %}
+<div class="narrow">
+  <a class="back-link" href="{% url 'router' router.pk %}">← К карточке клиента</a>
+  <section class="card access-card">
+    <div><small>{{ router.name }} · WireGuard</small><h1>Доступ к роутеру</h1></div>
+    {% if not pin %}
+      <p>Панель подключится к Keenetic через туннель по HTTPS на порту 443 и запомнит первый сертификат. Домен не нужен.</p>
+    {% endif %}
+    {% if saved %}
+      <form method="post">{% csrf_token %}
+        <button class="primary wide" name="access" value="reuse">Использовать сохранённый вход</button>
+        <small>Перейдём с HTTP на HTTPS только после успешной проверки. Если вы добавили вход в Keenetic, панель обновит и его.</small>
+      </form>
+      <details{% if login.errors %} open{% endif %}><summary>Ввести другие данные</summary>
+    {% endif %}
+    <form method="post" class="form-card">{% csrf_token %}
+      {{ login.as_p }}
+      <button class="primary wide" name="access" value="password">{% if pin %}Обновить данные входа{% else %}Подключить управление{% endif %}</button>
+    </form>
+    {% if saved %}</details>{% endif %}
+    {% if pin %}
+      <details class="access-help"{% if candidate %} open{% endif %}>
+        <summary>Сертификат роутера</summary>
+        <small>Сохранённый отпечаток SHA-256</small><code>{{ pin }}</code>
+        <form method="post">{% csrf_token %}
+          {% if candidate %}
+            <strong>Сертификат изменился</strong>
+            <code>{{ candidate }}</code>
+            <p>Сверьте новый отпечаток с сертификатом на роутере. Если вы не уверены в замене, закройте страницу.</p>
+            <input type="hidden" name="candidate" value="{{ candidate }}">
+            <input type="hidden" name="previous" value="{{ pin }}">
+            <button class="secondary" name="access" value="replace">Я сверил отпечаток, принять</button>
+          {% else %}
+            <button class="secondary" name="access" value="inspect">Сверить сертификат</button>
+          {% endif %}
+        </form>
+      </details>
+    {% endif %}
+    <a class="access-help" href="{% url 'wg_rci' router.pk %}">Дополнительно · домен, другой порт или токен</a>
+  </section>
+</div>
+{% endblock %}

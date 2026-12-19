@@ -1,12 +1,32 @@
-"""One-time, opt-in setup from a saved connection on the same router."""
+"""Set up WireGuard management from new credentials or a saved connection on the same router."""
 from urllib.parse import urlsplit
 
+from django import forms
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.debug import sensitive_variables
 
 from .client_summary import https_origin
 from .models import Connection
+from .secrets import encrypt_secret
+from .wg_transport import auto_endpoint
 from .wireguard import HubError
+
+
+class RouterLogin(forms.Form):
+    wg_username = forms.CharField(label="Логин Keenetic", initial="admin", max_length=150,
+                                  widget=forms.TextInput(attrs={"autocomplete": "off"}))
+    wg_password = forms.CharField(label="Пароль Keenetic", strip=False, max_length=255,
+                                  widget=forms.PasswordInput(attrs={"autocomplete": "new-password"}))
+
+    @sensitive_variables()
+    def credentials(self):
+        return {"auth_method": Connection.AuthMethod.DIGEST, "username": self.cleaned_data["wg_username"],
+                "password": "fernet$" + encrypt_secret(self.cleaned_data["wg_password"])}
+
+
+def auto_profile(peer, credentials, pin="pending"):
+    return dict(router=peer.router, wg_peer=peer, name=peer.router.name, method=Connection.Method.VPN,
+                endpoint=auto_endpoint(peer), wg_tls_pin=pin, **credentials)
 
 
 def source_options(connections, peer):
@@ -25,13 +45,17 @@ def source_options(connections, peer):
 
 
 @sensitive_variables()
-def configure(peer, source_value, allow_rules, *, creating=False):
+def configure(peer, source_value, allow_rules, *, creating=False, login=None):
     """Called under a transaction. No outbound traffic or application login grants."""
     if peer.deleting:
         raise HubError("Клиент уже удаляется.")
     if hasattr(peer, "rci"):
         raise HubError("Управление уже настроено. Обновите карточку.")
-    if source_value:
+    if login:
+        if source_value:
+            raise HubError("Выберите один способ входа в Keenetic.")
+        Connection.objects.create(**auto_profile(peer, login.credentials()))
+    elif source_value:
         options = source_options(peer.router.connections.all(), None if creating else peer)
         source = next((c for c, option in options if constant_time_compare(option["value"], source_value)), None)
         if not source:
@@ -47,13 +71,14 @@ def configure(peer, source_value, allow_rules, *, creating=False):
             raise HubError("Дождитесь завершения отзыва предыдущих правил.")
         peer.firewall_enabled = True
         peer.firewall_checked_at = None
-        peer.firewall_message = "Ожидается фоновая проверка." if source_value else "Настройте HTTPS RCI или HTTP внутри WireGuard."
+        peer.firewall_message = ("Ожидается фоновая проверка." if source_value or login else
+                                 "Настройте HTTPS RCI или HTTP внутри WireGuard.")
         peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
 
 
-def creation_options(post, *, new_client=False):
+def creation_options(post, *, new_client=False, login=None):
     source = "" if new_client else post.get("rci_source", "")
     consent = post.get("allow_rules") == "yes"
-    if not source and not consent:
+    if not source and not consent and not login:
         return {}
-    return {"setup": lambda peer: configure(peer, source, consent, creating=True)}
+    return {"setup": lambda peer: configure(peer, source, consent, creating=True, login=login)}

@@ -12,7 +12,7 @@ from datetime import timedelta
 from http.cookies import SimpleCookie, CookieError
 from urllib.parse import urljoin, urlsplit
 
-from aiohttp import TraceConfig, ClientError, ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, web
+from aiohttp import Fingerprint, TraceConfig, ClientError, ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, web
 from aiohttp.abc import AbstractResolver
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -25,7 +25,7 @@ from .models import ProxyGrant
 from .secrets import encrypt_secret
 from .wg_auth import (SESSION_MODES, LoginError, Mode, credentials, login, session_cookies,
                       update_cookies, upstream_headers)
-from .wg_transport import app_target, device_socket
+from .wg_transport import ROUTER_MODES, app_target, device_socket, fingerprint
 from .wireguard import HubError
 from .wg_views import proxy_enabled
 
@@ -52,6 +52,11 @@ class Route:
     host_id: str = ""
     auth: tuple | dict | None = field(default=None, repr=False, compare=False)
     peer_ip: str = ""
+    pin: str = ""
+
+
+def router_pin(app):
+    return app.peer.rci.wg_tls_pin if app.login_mode in ROUTER_MODES else ""
 
 
 @sync_to_async
@@ -89,7 +94,8 @@ def authorize(host_id, token, issue=None):
         auth = session_cookies(host_id, grant.encrypted_session)
     elif mode != Mode.MANUAL:
         raise LoginError()
-    return Route(f"https://{host_id}.{settings.WG_PROXY_DOMAIN}", upstream, mode, host_id, auth, grant.app.peer.ip)
+    return Route(f"https://{host_id}.{settings.WG_PROXY_DOMAIN}", upstream, mode, host_id, auth,
+                 grant.app.peer.ip, router_pin(grant.app))
 
 
 @sync_to_async
@@ -114,7 +120,21 @@ class PeerResolver(AbstractResolver):
         pass
 
 
-def client(peer_ip):
+class RouterFingerprint(Fingerprint):
+    def check(self, transport):
+        tls = transport.get_extra_info("ssl_object")
+        # Only one destination is allowed. Stop here rather than letting
+        # the connector try another resolved address after a mismatch.
+        try:
+            if not tls or not secrets.compare_digest(
+                    fingerprint(tls.getpeercert(binary_form=True)), self.fingerprint.hex()):
+                raise ssl.SSLCertVerificationError("WireGuard certificate changed")
+        except Exception:
+            transport.close()
+            raise
+
+
+def client(peer_ip, pin=""):
     async def reject_redirect(*args):
         raise OSError("Upstream redirect")
 
@@ -123,7 +143,8 @@ def client(peer_ip):
     def connect(_):
         return device_socket(peer_ip) if settings.WG_LAN_SLOTS else device_socket()
 
-    connector = TCPConnector(socket_factory=connect, use_dns_cache=False, resolver=PeerResolver(peer_ip))
+    options = {"ssl": RouterFingerprint(bytes.fromhex(pin))} if pin else {}
+    connector = TCPConnector(socket_factory=connect, use_dns_cache=False, resolver=PeerResolver(peer_ip), **options)
     return ClientSession(connector=connector, trace_configs=[trace], cookie_jar=DummyCookieJar(), auto_decompress=False,
                          timeout=ClientTimeout(total=60, sock_connect=6), trust_env=False)
 
@@ -148,7 +169,7 @@ async def probe(app):
     except (OSError, ValueError, HubError):
         return ProbeResult(False, "Проверьте адрес приложения, порт и настройки хаба.")
     try:
-        async with client(app.peer.ip) as upstream:
+        async with client(app.peer.ip, router_pin(app)) as upstream:
             async with upstream.get(url, allow_redirects=False, timeout=6) as result:
                 code = result.status
                 if code == 401:
@@ -220,7 +241,7 @@ def set_cookies(response, upstream):
 
 async def exchange(request, route, path, headers):
     body = await request.read()
-    async with client(route.peer_ip) as upstream:
+    async with client(route.peer_ip, route.pin) as upstream:
         async with upstream.request(request.method, URL(route.upstream + path, encoded=True),
                                     headers=headers, data=body or None, allow_redirects=False) as result:
             if result.status == 101:
@@ -267,7 +288,7 @@ async def monitor(host_id, token, route):
 
 async def websocket(request, route, path, headers, host_id, token):
     protocols = [s.strip() for s in request.headers.get("Sec-WebSocket-Protocol", "").split(",") if s.strip()]
-    async with client(route.peer_ip) as upstream:
+    async with client(route.peer_ip, route.pin) as upstream:
         # aiohttp ws_connect follows redirects by default. Abort before it can
         # make a second request, including redirects to another numeric host.
         async with upstream.ws_connect(URL(route.upstream + path, encoded=True),
@@ -298,7 +319,7 @@ async def entry(request, host_id):
                                  '<script>location.replace("/")</script>',
                             content_type="text/html", headers=SECURITY)
     if route.mode in SESSION_MODES:
-        async with client(route.peer_ip) as upstream:
+        async with client(route.peer_ip, route.pin) as upstream:
             values = await login(upstream, route, response)
         await save_session(host_id, values)
     response.set_cookie(AUTH, token, secure=True, httponly=True, samesite="Strict", max_age=900, path="/")
@@ -315,6 +336,10 @@ async def gateway(request):
                    if request.raw_path == ENTRY else
                    "Прокси отклонил запрос. Откройте приложение заново из карточки клиента и разрешите cookie.")
         return web.Response(status=403, headers=SECURITY, text=message)
+    except ssl.SSLCertVerificationError:
+        return web.Response(status=502, headers=SECURITY, text=(
+            "Сертификат HTTPS не прошёл проверку. Проверьте доступ к роутеру в карточке клиента."
+        ))
     except LoginError:
         return web.Response(status=502, headers=SECURITY, text=(
             "Не удалось войти в приложение. Проверьте способ входа, логин и пароль в карточке роутера."

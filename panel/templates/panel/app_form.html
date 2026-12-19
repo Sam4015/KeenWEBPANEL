@@ -37,16 +37,21 @@
       {% if form.can_login %}
       <label class="app-toggle">{{ form.auto }}<span>Входить автоматически<small>Использовать сохранённый логин и пароль от роутера.</small></span></label>
       {% else %}
-      <p class="app-intro">Войдите на странице Keenetic. Для автовхода настройте HTTPS и вход по паролю в RCI.</p>
+      <p class="app-intro">Войдите на странице Keenetic. Для автовхода нужен доступ по HTTPS с паролем роутера.</p>
       {% endif %}
       <details class="app-extra"{% if link or form.errors %} open{% endif %}><summary>Параметры подключения</summary>
         {{ form.name.as_field_group }}
         <p>{{ form.endpoint.scheme|upper }} · {{ peer.ip }} · порт {{ form.endpoint.port }}</p>
-        <a href="{% url 'wg_rci' peer.router_id %}">Настроить управление роутером</a>
+        <a href="{% url 'wg_access' peer.router_id %}">Настроить управление роутером</a>
       </details>
     {% else %}
-      <p class="app-intro">Сначала подключите управление роутером через WireGuard. Панель возьмёт из него адрес и порт.</p>
-      <a class="button-link primary" href="{% url 'wg_rci' peer.router_id %}">Настроить RCI</a>
+      {% if peer.rci.wg_tls_pin == "pending" %}
+        <p class="app-intro">Дождитесь первого успешного подключения по HTTPS. Панель проверит роутер автоматически.</p>
+        <a class="button-link primary" href="{% url 'router' peer.router_id %}#channels">К подключению WireGuard</a>
+      {% else %}
+        <p class="app-intro">Сначала подключите управление роутером через WireGuard. Панель определит адрес и порт.</p>
+        <a class="button-link primary" href="{% url 'wg_access' peer.router_id %}">Подключить управление</a>
+      {% endif %}
       <a class="app-alt" href="{% url 'wg_app_add' peer.router_id %}?preset=custom">Указать адрес и порт вручную</a>
     {% endif %}
   {% else %}
