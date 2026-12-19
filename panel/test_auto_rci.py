@@ -205,6 +205,46 @@ class AutoRCITests(TestCase):
         self.assertTrue(c.wg_peer.firewall_enabled)
         self.assertEqual(self.peer.router.connections.count(), 1)
 
+    def check_default_domain(self, suffix):
+        # Synthetic device name. Never use a real router identifier or public DNS.
+        host = "0123456789abcdef01234567." + suffix
+        self.create()
+        self.online()
+        profile = self.peer.rci
+        password = profile.password
+        self.assertFalse(self.owner.panels.exists())
+        with tls_router(require_sni=True, hostname=host) as server:
+            call_command("wg_check")
+            profile.refresh_from_db()
+            self.assertEqual(profile.diagnostic_message, SNI_REQUIRED)
+            for name in ("my.keenetic.net", "my.netcraze.net", "f" * 24 + "." + suffix):
+                page = self.client.post(self.access, {"access": "domain", "hostname": name}, secure=True)
+                self.assertContains(page, "Старые настройки сохранены")
+                profile.refresh_from_db()
+                self.assertEqual(profile.wg_tls_pin, "pending")
+                self.assertEqual(profile.endpoint, auto_endpoint(self.peer))
+            self.assertEqual(server.requests, [])
+            self.assertEqual(server.names, [None, "my.keenetic.net", "my.netcraze.net", "f" * 24 + "." + suffix])
+            server.names.clear()
+            result = self.client.post(self.access, {"access": "domain", "hostname": host}, secure=True)
+            self.assertRedirects(result, self.path, fetch_redirect_response=False)
+            server.requests.clear()
+            call_command("wg_check")
+            self.assertIn(("/rci/show/version", host + ":443"), server.requests)
+            self.assertEqual(set(server.names), {host})
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+        profile.refresh_from_db()
+        self.assertEqual((profile.status, profile.password), ("online", password))
+        self.assertEqual(profile.endpoint, f"https://{host}:443")
+        self.assertEqual(self.peer.router.connections.count(), 1)
+        self.assertFalse(self.owner.panels.exists())
+
+    def test_keenetic_default_domain_without_keendns(self):
+        self.check_default_domain("keenetic.io")
+
+    def test_netcraze_default_domain_without_crazedns(self):
+        self.check_default_domain("netcraze.io")
+
     def test_untrusted_or_invalid_hostname_keeps_pending_and_never_authenticates(self):
         self.create()
         self.online()

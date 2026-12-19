@@ -23,14 +23,14 @@ from .test_wireguard import CONFIG, KEY
 HOST = "router.example.test"
 
 
-def certificate(path):
+def certificate(path, hostname):
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, HOST)])
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, hostname)])
     now = datetime.now(timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
             .public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(hours=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .sign(key, hashes.SHA256()))
     pem = serialization.Encoding.PEM
@@ -82,17 +82,17 @@ class Keenetic(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def tls_router(*, require_sni=False):
+def tls_router(*, require_sni=False, hostname=HOST):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Keenetic) as server:
         path = Path(folder)
-        certificate(path)
+        certificate(path, hostname)
         server.requests, server.names, server.destinations = [], [], []
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(path / "cert.pem", path / "key.pem")
 
         def select_certificate(sock, name, ctx):
             server.names.append(name)
-            if require_sni and name != HOST:
+            if require_sni and name != hostname:
                 return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
 
         context.sni_callback = select_certificate
