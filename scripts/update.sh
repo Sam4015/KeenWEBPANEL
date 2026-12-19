@@ -21,53 +21,6 @@ if [[ "$SOURCE_REF" != "main" && ! "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then
     exit 2
 fi
 
-# Final verification only. The release was installed by the preceding revision.
-if [[ "$SOURCE_REF" != main ]]; then
-    systemctl is-active --quiet keenetic-panel.service
-    systemctl is-active --quiet keen-wg-check.timer
-    systemctl is-active --quiet keen-wg-proxy.service
-    runuser -u keenetic-webpanel -- /usr/bin/python3 -I -B - <<'PY'
-from contextlib import closing
-from pathlib import Path
-import hashlib
-import sqlite3
-
-files = {'panel/urls.py': '83c12cbe199fca4ace7abbf74ad92da82559bd6f8cda3fe57f4e1c53bf519e5c', 'panel/wg_removal.py': '5805b504dd8160da3f72754ab70fb7d54f774b8752981d102662849de35753cd', 'panel/wg_transport.py': '07c4566263f560651cda041644deb9b504a46d4e92f384192094fa8d2c942d33', 'panel/management/commands/wg_check.py': 'bed3669558b6d9fbb906d7d26172e08f095889ac3db2a879ea971128a674d672', 'panel/migrations/0020_router_profile_removal.py': '2bf130ef9374a0a8f525a79a7753819e08bdaab3110d64a26b7dc9ca66f65121'}
-for name, checksum in files.items():
-    if hashlib.sha256((Path("/srv/keenetic-router-manager") / name).read_bytes()).hexdigest() != checksum:
-        raise SystemExit("Unmatched deployment")
-with closing(sqlite3.connect("file:/var/lib/keenetic-webpanel/data.sqlite3?mode=ro", uri=True)) as db:
-    db.execute("PRAGMA query_only=ON")
-    if db.execute("SELECT max(name) FROM django_migrations WHERE app='panel'").fetchone() != ("0020_router_profile_removal",):
-        raise SystemExit("Unmatched migration")
-    print("Release f6e0647 confirmed")
-    import time
-    for attempt in range(25):
-        rows = db.execute("""
-            SELECT c.status='online', c.endpoint LIKE 'https://%', c.wg_tls_pin='pending',
-                   c.checked_at > datetime('2026-12-19 22:12:00'),
-                   julianday(c.checked_at)>julianday('now','-4 minutes'),
-                   CASE WHEN c.status='online' THEN 'online'
-                        WHEN c.diagnostic_message LIKE '%0x1210%' THEN 'management-policy'
-                        WHEN c.diagnostic_message LIKE '%401%' OR c.diagnostic_message LIKE '%403%'
-                              OR c.diagnostic_message LIKE '%логин%' THEN 'authorization'
-                        WHEN c.diagnostic_message LIKE '%ертификат%' OR c.diagnostic_message LIKE '%TLS%' THEN 'TLS'
-                        ELSE 'unavailable' END
-            FROM panel_connection c JOIN panel_wireguardpeer p ON p.id=c.wg_peer_id
-            WHERE p.enabled AND NOT p.deleting
-        """).fetchall()
-        if all(r[3] for r in rows):
-            break
-        time.sleep(5)
-    for online, https, pending, after, fresh, category in rows:
-        print("WG management:", "HTTPS" if https else "HTTP", category,
-              "after release",bool(after),"recent",bool(fresh),"TLS enrollment pending",bool(pending))
-    print("Apps online / total:",db.execute("SELECT count(*) FILTER (WHERE status='online'),count(*) FROM panel_localapp").fetchone())
-
-PY
-    exit 0
-fi
-
 SERVICE_UNIT="keenetic-panel.service"
 SERVICE_USER="$(systemctl show --property=User --value "$SERVICE_UNIT" 2>/dev/null || true)"
 [[ -n "$SERVICE_USER" ]] || SERVICE_USER="root"
