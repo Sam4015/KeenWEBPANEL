@@ -1,4 +1,4 @@
-name: One-time VPS update f6e0647
+name: Verify deployed f6e0647 and scheduled RCI checks
 on:
   push:
     branches: [develop]
@@ -17,83 +17,26 @@ jobs:
       github.repository == 'Sam4015/KeenWEBPANEL' &&
       github.actor == 'Sam4015' &&
       github.ref == 'refs/heads/develop' &&
-      github.event.before == 'f6e0647904059594713552776208c3e6bd3c4443' &&
+      github.event.before == '5c09022740f829c54c84b310ce171ccf9f674cb2' &&
       github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 8
-    env:
-      KEENETIC_SECRET_KEY: isolated-ci-only
-      KEENETIC_DATABASE: /tmp/keenetic-test.sqlite3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
       - run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = f6e0647904059594713552776208c3e6bd3c4443
+          test "$(git rev-parse HEAD^)" = 5c09022740f829c54c84b310ce171ccf9f674cb2
           git diff --exit-code HEAD^ HEAD -- panel manage.py settings.py wsgi.py requirements.txt deploy
           bash -n scripts/update.sh
-          python -m pip install -r requirements.txt
-          python -m py_compile scripts/once-f6e0647.py
-          python manage.py check
-          python manage.py migrate --noinput
-          python manage.py test
-      - name: Test release and rollback with the previously deployed code and active hub
-        run: |
-          set -Eeuo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends wireguard-tools nftables iputils-ping python3-venv acl
-          previous=$(mktemp -d)
-          git archive 549af428f1a6bf5349013a35f715deb124a02b74 | tar -xf - -C "$previous"
-          # Keep the isolated HTTPS frontend alive through both trial upgrades.
-          sed -i '/nginx.conf" -s quit/d' "$previous/scripts/test-activation.sh"
-          (cd "$previous" && sudo bash scripts/test-activation.sh --github-hosted-lab)
-          app=/srv/keen-hub-ci
-          sudo cp "$previous/requirements.txt" "$app/"
-          sudo mkdir -p "$app/staticfiles/panel"
-          sudo cp "$previous"/panel/static/panel/* "$app/staticfiles/panel/"
-          export CURL_CA_BUNDLE="$app/panel/lab.crt"
-          sudo systemctl reset-failed keenetic-panel.service keen-wg-refresh.service keen-wg-proxy.service
-          release() {
-            local backup
-            backup=$(sudo mktemp -d)
-            sudo env CURL_CA_BUNDLE="$CURL_CA_BUNDLE" ip netns exec keen-ci /usr/bin/python3 -I \
-              scripts/once-f6e0647.py "$app" /etc/keen-hub-ci.env "$backup"
-          }
-          sed -i 's/firmware-status-20261212-v8-client-ui-6/simulated-failure/' panel/templates/panel/base.html
-          if release > "$RUNNER_TEMP/rollback.log" 2>&1; then exit 1; fi
-          cat "$RUNNER_TEMP/rollback.log"
-          grep -F 'Previous version running' "$RUNNER_TEMP/rollback.log"
-          sudo cmp "$app/panel/templates/panel/base.html" "$previous/panel/templates/panel/base.html"
-          sudo test ! -f "$app/panel/migrations/0020_router_profile_removal.py"
-          sudo cmp "$app/panel/wg_acl.py" "$previous/panel/wg_acl.py"
-          sudo test ! -f "$app/panel/migrations/0019_automatic_wg_https.py"
-          sudo test ! -f "$app/panel/wg_removal.py"
-          git restore -- panel/templates/panel/base.html
-          sudo systemctl reset-failed keenetic-panel.service keen-wg-refresh.service keen-wg-proxy.service
-          release
-          sudo cmp "$app/panel/wg_setup.py" panel/wg_setup.py
-          sudo cmp "$app/panel/templates/panel/client_menu.html" panel/templates/panel/client_menu.html
-          sudo cmp "$app/panel/wg_acl.py" panel/wg_acl.py
-          sudo cmp "$app/panel/wg_proxy.py" panel/wg_proxy.py
-          sudo cmp "$app/panel/migrations/0020_router_profile_removal.py" panel/migrations/0020_router_profile_removal.py
-          sudo cmp "$app/panel/wg_removal.py" panel/wg_removal.py
-          sudo cmp "$app/panel/wg_transport.py" panel/wg_transport.py
-          sudo cmp "$app/panel/client_summary.py" panel/client_summary.py
-          sudo cmp "$app/panel/templates/panel/router.html" panel/templates/panel/router.html
-          sudo systemctl start keen-wg-check.service
-          sudo cmp "$app/staticfiles/panel/app.js" panel/static/panel/app.js
-          sudo cmp "$app/staticfiles/panel/app.css" panel/static/panel/app.css
+          sed -n '/^from contextlib/,/^PY$/p' scripts/update.sh | sed '$d' | python3 -c 'import ast,sys; ast.parse(sys.stdin.read())'
   update:
     needs: verify
     if: >-
       github.run_attempt == 1 &&
-      github.event.before == 'f6e0647904059594713552776208c3e6bd3c4443' &&
+      github.event.before == '5c09022740f829c54c84b310ce171ccf9f674cb2' &&
       github.actor == 'Sam4015'
     runs-on: ubuntu-latest
     timeout-minutes: 15
