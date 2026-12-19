@@ -60,6 +60,8 @@ def ensure(api, permit):
 
 
 def reconcile(peer):
+    if peer.firewall_enabled and not hasattr(peer, "rci") and not peer.permits.exists():
+        return "Настройте HTTPS RCI через WireGuard."
     desired = set(peer.apps.values_list("lan_ip", "port")) if peer.firewall_enabled else set()
     desired = {(ip or peer.ip, port) for ip, port in desired}
     managed = {(p.destination, p.port): p for p in peer.permits.all()}

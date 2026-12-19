@@ -90,6 +90,44 @@ class FirewallTests(TestCase):
         self.assertNotIn("private-token", self.peer.firewall_message)
         return self.peer.firewall_message
 
+    def test_saved_https_then_confirm_link_and_revoke_only_owned_rule(self):
+        self.rci.delete()
+        router = self.peer.router
+        router.connections.create(name="Home", method="direct", endpoint=f"https://{HOST}",
+                                  auth_method="token", password="private-token")
+        link = router.owner.panels.create(router=router, kind="extra", name="HydraRoute", domain="go.example.org")
+        page = self.client.get(f"/routers/{router.pk}/", secure=True)
+        self.assertNotContains(page, "private-token")
+        selection = page.context["rci_sources"][0]["value"]
+        self.client.post(self.path + "reuse-rci/", {"rci_source": selection, "allow_rules": "yes"}, secure=True)
+        self.sync()
+        self.assertTrue(self.peer.firewall_enabled)
+        self.assertFalse(self.commands)
+        self.assertFalse(self.server.destinations)
+        url = self.path + f"apps/add/?from_link={link.pk}"
+        form = self.client.get(url, secure=True).context["form"]
+        self.assertEqual(form.initial["port"], 2000)
+        data = dict(name="HydraRoute", lan_ip=LAN, scheme="http", port="2000", login_mode="manual")
+        response = self.client.post(url, data, secure=True)
+        self.assertContains(response, "Подтвердите адрес")
+        self.assertFalse(self.peer.apps.exists())
+        response = self.client.post(url, dict(data, confirm_target="yes"), secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.sync()
+        permit = self.peer.permits.get()
+        self.assertEqual((permit.source, permit.destination, permit.port), ("10.77.0.1", LAN, 2000))
+        self.assertEqual(len(self.commands), 2)
+        self.assertEqual(set(self.server.destinations), {(VPN, 443)})
+        app = self.peer.apps.get()
+        self.client.post(f"{self.path}apps/{app.pk}/delete/", {"confirm": "delete"}, secure=True)
+        self.sync()
+        self.assertFalse(self.peer.permits.exists())
+        self.assertEqual((self.rows, self.groups), ([RULE], [GROUP]))
+        link.refresh_from_db()
+        link.router = Router.objects.create(owner=router.owner, name="Another")
+        link.save()
+        self.assertEqual(self.client.get(url, secure=True).status_code, 404)
+
     def test_existing_future_ports_shared_permissions_and_revoke(self):
         manual = self.app(2222)
         first = self.app()

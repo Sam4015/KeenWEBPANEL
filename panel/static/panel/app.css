@@ -334,3 +334,22 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
   .chart-body { gap:12px }
   .chart-body li { gap:5px }
 }
+
+/* WireGuard setup and live status */
+.wg-setup,.setup-note { padding:14px; border-radius:14px; background:var(--bg); margin-bottom:14px }
+.wg-setup p { margin:6px 0 }
+.wg-setup .primary { margin-top:14px }
+.wg-setup label:first-of-type:not(.rules-consent) { margin-top:0 }
+.rules-consent { align-items:flex-start; padding:12px; font-size:13px }
+.rules-consent input { margin-top:1px }
+.create-vpn { padding-inline:14px }
+.create-vpn summary { color:var(--blue) }
+.create-vpn summary svg { margin-right:6px }
+.actions .wg-setup button { padding:10px; text-align:center; justify-content:center }
+.actions .wg-setup button:hover { background:#085da8 }
+.via-wg { display:inline-flex; align-items:center; font-size:12px; min-height:32px; margin-bottom:-5px }
+.via-wg svg { width:13px; height:13px }
+[data-live-tunnel] { max-width:42%; text-align:right }
+[data-live-tunnel] span { white-space:normal }
+.channel>summary:has([data-live-tunnel]) .grow small { white-space:normal }
+[data-live="rules"] { font-size:13px }

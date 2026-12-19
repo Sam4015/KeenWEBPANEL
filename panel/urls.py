@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from django import forms
 from django.conf import settings
-from . import wg_views, wireguard
+from . import wg_setup, wg_views, wireguard
 from .client_summary import client_summary, connection_state, latest
 
 from django.contrib import messages
@@ -60,7 +60,7 @@ def change_password(request):
 def overview(request):
     routers = list(
         Router.objects.filter(owner=request.user)
-        .prefetch_related("connections")
+        .select_related("wg").prefetch_related("connections")
         .order_by("name")
     )
     status_counts = Counter()
@@ -71,7 +71,7 @@ def overview(request):
 
     for router in routers:
         connections = list(router.connections.all())
-        state = connection_state(connections).label
+        state = connection_state(connections, getattr(router, "wg", None)).label
         status_counts[state] += 1
         latest_firmware = latest(connections, "firmware", "firmware_at")
         firmware_counts[latest_firmware.firmware if latest_firmware else "Неизвестно"] += 1
@@ -170,6 +170,8 @@ def router_detail(request, pk):
         info["interfaces"] = next((c for c in connections if str(c.pk) == chosen), info["interfaces"])
     source = info["interfaces"]
     info["active_interfaces"] = sum(row.get("status_key") == "online" for row in source.interface_items) if source else 0
+    if not info["wg_connection"]:
+        info["rci_sources"] = [option for _, option in wg_setup.source_options(connections, info["peer"])]
     info["setup_wg"] = request.GET.get("setup") == "wg"
     try:
         wg_network = wireguard.network() if settings.WG_ENDPOINT else None
@@ -283,7 +285,7 @@ def router_add(request):
             })
         router = Router.objects.create(owner=request.user, name=name.cleaned_data["name"])
         try:
-            wireguard.synchronize(router, "create")
+            wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True))
         except wireguard.HubError as exc:
             messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
         return redirect(reverse("router", args=[router.pk]) + "?setup=wg")

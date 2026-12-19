@@ -12,12 +12,15 @@ from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Connection, DOMAIN_RE, LocalApp, ProxyGrant, Router, WireGuardPeer, validate_domain
+from . import wg_setup
+from .client_summary import live_status
+from .models import Connection, DOMAIN_RE, LocalApp, PanelLink, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending
@@ -103,7 +106,20 @@ def action(request, pk, operation):
     if operation in {"firewall-on", "firewall-off"}:
         return firewall(request, router, operation == "firewall-on")
     try:
-        if operation in {"download", "refresh"}:
+        if operation == "reuse-rci":
+            if not request.POST.get("rci_source"):
+                return HttpResponseBadRequest("Выберите сохранённое подключение.")
+            with transaction.atomic():
+                peer = get_object_or_404(WireGuardPeer, router=router)
+                wg_setup.configure(peer, request.POST["rci_source"], request.POST.get("allow_rules") == "yes")
+                pending(peer)
+            messages.success(request, "Данные HTTPS RCI сохранены. Фоновая проверка обычно занимает до двух минут.")
+            return redirect("router", pk=pk)
+        if operation == "create":
+            synchronize(router, operation, **wg_setup.creation_options(request.POST))
+            messages.success(request, "WireGuard создан. Скачайте конфигурацию и импортируйте её на роутер.")
+            return redirect(reverse("router", args=[pk]) + "?setup=wg#channels")
+        elif operation in {"download", "refresh"}:
             public = synchronize()
             if operation == "refresh":
                 peer = get_object_or_404(WireGuardPeer, router=router)
@@ -132,7 +148,7 @@ class RCIForm(forms.Form):
     )
     hostname = forms.CharField(
         label="Домен сертификата роутера", required=False, max_length=253, validators=[validate_domain],
-        help_text="Например, router.netcraze.link без https:// и порта. "
+        help_text="Подойдёт свой домен, KeenDNS или CrazeDNS без https:// и порта. "
                   "Панель проверит сертификат по этому имени и подключится по VPN-адресу роутера.",
     )
     port = forms.IntegerField(label="Порт управления", min_value=1, max_value=65535, initial=443)
@@ -337,6 +353,17 @@ def app_edit(request, pk, app_pk=None):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     app = get_object_or_404(peer.apps, pk=app_pk) if app_pk else LocalApp(peer=peer)
     preset = request.GET.get("preset", "")
+    link = None
+    if not app_pk and "from_link" in request.GET:
+        raw = request.GET["from_link"]
+        if not raw.isascii() or not raw.isdigit() or len(raw) > 18:
+            return HttpResponseBadRequest("Некорректная ссылка.")
+        link = get_object_or_404(PanelLink, owner=request.user, router_id=pk, pk=int(raw),
+                                 kind=PanelLink.Kind.EXTRA)
+        # A public link is only a display hint, never a proxy target.
+        preset = {"awgm": "awg", "awg manager": "awg", "hydraroute": "hydra",
+                  "hydraroute neo": "hydra", "keenui": "keenetic",
+                  "keenetic": "keenetic"}.get(link.name.strip().casefold(), "custom")
     if app_pk:
         preset = app.icon_kind
     elif preset not in ("keenetic", "awg", "hydra", "custom"):
@@ -353,6 +380,10 @@ def app_edit(request, pk, app_pk=None):
             modes = [("awg_entware", "Автовход · Entware"), ("awg", "Автовход · Keenetic")] if preset == "awg" else [
                 ("hydra", "Входить автоматически")]
             form.fields["login_mode"].choices = [("manual", "Без автовхода"), *modes]
+    if link:
+        form.initial["name"] = link.name or link.domain[:100]
+    if link and request.method == "POST" and request.POST.get("confirm_target") != "yes":
+        form.add_error(None, "Подтвердите адрес и порт приложения.")
     if request.method == "POST" and form.is_valid():
         try:
             with transaction.atomic():
@@ -367,7 +398,7 @@ def app_edit(request, pk, app_pk=None):
         except IntegrityError:
             form.add_error(None, "Этот адрес уже добавлен. Откройте настройки существующего приложения.")
     return render(request, "panel/app_form.html", {
-        "peer": peer, "form": form, "preset": preset, "editing": bool(app_pk),
+        "peer": peer, "form": form, "preset": preset, "link": link, "editing": bool(app_pk),
         "shortcut": peer.apps.filter(login_mode__in=ROUTER_MODES).first() if not app_pk else None,
     })
 
@@ -377,10 +408,14 @@ def app_edit(request, pk, app_pk=None):
 def app_statuses(request, pk=None):
     apps = LocalApp.objects.filter(peer__router__owner=request.user)
     if pk is not None:
-        router = get_object_or_404(Router, owner=request.user, pk=pk)
+        router = get_object_or_404(Router.objects.select_related("wg"), owner=request.user, pk=pk)
         apps = apps.filter(peer__router=router)
     fields = ("id", "status", "checked_at", "check_message", "check_started_at")
-    return JsonResponse({"apps": [status_data(app) for app in apps.only(*fields)]})
+    result = {"apps": [status_data(app) for app in apps.only(*fields)]}
+    if pk is not None and hasattr(router, "wg"):
+        connections = list(router.connections.only("router_id", "status", "checked_at", "wg_peer_id", "diagnostic_message"))
+        result["live"] = live_status(router.wg, connections)
+    return JsonResponse(result)
 
 
 @require_POST

@@ -85,6 +85,7 @@ if (clientDialog) {
     second.hidden = !next;
     https.disabled = https.hidden = !next || wg;
     form.querySelector("[data-wg-intro]").hidden = !wg;
+    if (form.elements.allow_rules) form.elements.allow_rules.disabled = !next || !wg;
     form.querySelector("[data-setup-title]").textContent = (wg ? "WireGuard" : "HTTPS") + " · " + name.value;
     showCredentials();
     clientDialog.scrollTop = 0;
@@ -303,11 +304,32 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
 
 document.querySelectorAll("[data-app-status-url]").forEach(card => {
   const rows = new Map(Array.from(card.querySelectorAll("[data-app-health]"), row => [row.dataset.appHealth, row]));
-  if (!rows.size) return;
+  const tunnel = card.querySelector("[data-live-tunnel]");
+  if (!rows.size && !tunnel) return;
   let timer, loading = false, quick = 5;
   const notice = card.querySelector("[data-health-notice]");
   function write(element, text) {
     if (element.textContent !== text) element.textContent = text;
+  }
+  function badge(element, state, label) {
+    element.classList.remove("online", "offline", "unknown");
+    element.classList.add(state);
+    write(element.querySelector("span"), label);
+  }
+  function updateTunnel(live) {
+    badge(tunnel, live.tunnel, live.tunnel_label);
+    badge(card.querySelector("[data-live-client]"), live.state, live.state === "unknown" ? "Нет данных" : live.label);
+    card.querySelector("[data-live-partial]").hidden = !live.partial;
+    card.querySelector("[data-rules-note]").hidden = !live.fields.rules;
+    for (const field of card.querySelectorAll("[data-live]")) {
+      write(field, live.fields[field.dataset.live]);
+    }
+    for (const row of card.querySelectorAll("[data-live-connection]")) {
+      const connection = live.connections[row.dataset.liveConnection];
+      if (connection) badge(row, connection.status, connection.label);
+    }
+    for (const intro of card.querySelectorAll("[data-before-join]")) intro.hidden = live.joined;
+    for (const ready of card.querySelectorAll("[data-after-join]")) ready.hidden = !live.joined;
   }
   async function refresh() {
     clearTimeout(timer);
@@ -322,7 +344,8 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
         redirect: "error", signal: controller.signal
       });
       if (!response.ok) throw new Error();
-      const {apps} = await response.json();
+      const {apps, live} = await response.json();
+      if (tunnel) updateTunnel(live);
       for (const app of apps) {
         const row = rows.get(String(app.id));
         if (!row) continue;
@@ -341,6 +364,10 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
       }
       notice.hidden = true;
     } catch {
+      if (tunnel) {
+        badge(tunnel, "unknown", "Нет свежих данных");
+        badge(card.querySelector("[data-live-client]"), "unknown", "Нет свежих данных");
+      }
       notice.hidden = false;
     } finally {
       clearTimeout(timeout);

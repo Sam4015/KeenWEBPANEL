@@ -1,13 +1,13 @@
     <div class="wg-values">
       <div><small>VPN IP в конфиге</small><strong>{{ peer.ip }}{% if wg_network %}/{{ wg_network.prefixlen }}{% endif %}</strong></div>
-      <div><small>Peer на сервере</small><strong>{{ peer.registered|yesno:"Есть,Нет" }}</strong></div>
-      <div><small>Последний handshake</small><strong>{{ peer.handshake|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
-      <div><small>RX / TX на сервере</small><strong>{{ peer.rx|filesizeformat }} / {{ peer.tx|filesizeformat }}</strong></div>
-      <div><small>Проверка туннеля</small><strong>{{ peer.checked_at|date:"d.m.Y H:i:s"|default:"—" }}</strong></div>
-      <div><small>RCI{% if peer.rci %} · {% if peer.rci.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %}{% endif %} · {{ peer.rci.checked_at|date:"d.m.Y H:i"|default:"—" }}</small>
-        <strong>{% if not peer.rci %}Не настроен{% elif peer.rci.status == "offline" %}RCI недоступен{% else %}{{ peer.rci.get_status_display }}{% endif %}</strong></div>
+      <div><small>Peer на сервере</small><strong data-live="registered">{{ live.fields.registered }}</strong></div>
+      <div><small>Последний handshake</small><strong data-live="handshake">{{ live.fields.handshake }}</strong></div>
+      <div><small>RX / TX на сервере</small><strong data-live="traffic">{{ live.fields.traffic }}</strong></div>
+      <div><small>Проверка туннеля</small><strong data-live="refreshed">{{ live.fields.refreshed }}</strong></div>
+      <div><small>RCI{% if peer.rci %} · {% if peer.rci.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %}{% endif %} · <span data-live="rci_checked">{{ live.fields.rci_checked }}</span></small>
+        <strong data-live="rci">{{ live.fields.rci }}</strong></div>
     </div>
-    {% if not peer.handshake %}<p class="muted">{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>{% endif %}
+    {% if not peer.handshake %}<p class="muted" data-before-join>{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>{% endif %}
     <div class="wg-actions">
       {% if peer.handshake or routes or not peer.enabled %}{% include "panel/download.html" %}{% endif %}
       <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>
@@ -27,7 +27,7 @@
     <details class="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
       <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>
       <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Проверка каждые две минуты. Ручные правила сохраняются.</p>
-      {% if peer.firewall_message %}<p role="status">{{ peer.firewall_message }} <small>{{ peer.firewall_checked_at|date:"d.m.Y H:i" }}</small></p>{% endif %}
+      <p role="status" data-rules-note{% if not peer.firewall_message %} hidden{% endif %}><span data-live="rules">{{ live.fields.rules }}</span><small data-live="rules_checked">{{ live.fields.rules_checked }}</small></p>
       {% if peer.permits.exists %}
         <details><summary>Списки под контролем панели</summary>
           {% for rule in peer.permits.all %}<small>{{ rule.label }} · {{ rule.device }} · {{ rule.source }} → {{ rule.destination }}:{{ rule.port }}</small>{% endfor %}

@@ -13,7 +13,7 @@
       <div class="row identity">
         {% include "panel/device.html" %}
         <div class="grow"><h1>{{ client_title }}</h1><small>{{ device_model|default:"Модель пока неизвестна" }}</small></div>
-        <span class="badge {{ status }}"><i></i>{% if status == 'unknown' %}Нет данных{% else %}{{ status_label }}{% endif %}</span>
+        <span class="badge {{ status }}" data-live-client><i></i><span>{% if status == 'unknown' %}Нет данных{% else %}{{ status_label }}{% endif %}</span></span>
       </div>
       <div class="metrics">
         <div><small>KeeneticOS</small><strong>{{ firmware.firmware|default:"—" }}</strong>{% if firmware and not firmware.firmware_current %}<small>Последняя известная · {{ firmware.firmware_at|date:"d.m H:i" }}</small>{% endif %}</div>
@@ -22,8 +22,10 @@
       {% if updates %}<a class="update" href="#channels" data-open-updates>Доступно обновление KeeneticOS · Подключения ↓</a>{% endif %}
       {% if peer and not peer.handshake and not routes and peer.enabled %}
         <div class="get-started">
-          <strong>Подключите роутер к WireGuard</strong>
-          <p>Импортируйте файл на Keenetic и включите туннель. Затем запустите проверку ниже.</p>
+          <div data-before-join><strong>Подключите роутер к WireGuard</strong>
+            <p>Импортируйте файл на Keenetic и включите туннель. Панель обнаружит подключение автоматически.</p>
+          </div>
+          <p data-after-join hidden>Первое подключение подтверждено. {% if not wg_connection %}<a href="#channels">Настроить управление через RCI</a>{% else %}<a href="#channels">Проверить состояние WireGuard</a>{% endif %}</p>
           {% include "panel/download.html" %}
         </div>
       {% elif routes %}
@@ -49,9 +51,9 @@
       {% endif %}
       <div class="between check-row">
         {% include "panel/check.html" with origin="router" %}
-        {% if checked %}<small title="{{ checked.checked_at|date:'d.m.Y H:i' }}">Проверено {{ checked.checked_at|date:"d.m H:i" }}</small>{% endif %}
+        <small data-live="checked">{% if peer %}{{ live.fields.checked }}{% elif checked %}Проверено {{ checked.checked_at|date:"d.m H:i" }}{% endif %}</small>
       </div>
-      {% if partial %}<small class="warning">Часть подключений недоступна</small>{% endif %}
+      <small class="warning" data-live-partial{% if not partial %} hidden{% endif %}>Часть подключений недоступна</small>
     </section>
     {% include "panel/app_launcher.html" %}
     <section class="card channels" id="channels" aria-label="Диагностика подключений">
@@ -60,7 +62,11 @@
         <div class="between"><h2>Добавить подключение</h2><button class="square" aria-label="Закрыть" data-dismiss>×</button></div>
         <p>{{ client_title }}</p>
         <div class="actions">
-          {% if wg_available and not peer %}<form action="{% url 'wg_action' router.pk 'create' %}" method="post">{% csrf_token %}<button><svg><use href="#i-lock"/></svg>Создать WireGuard</button></form>{% endif %}
+          {% if wg_available and not peer %}
+          <details class="create-vpn"><summary><svg><use href="#i-lock"/></svg> WireGuard</summary>
+            {% include "panel/wg_setup.html" %}
+          </details>
+          {% endif %}
           <a href="{% url 'connection_add' router.pk %}?via=https"><svg><use href="#i-globe"/></svg>HTTPS · KeenDNS или CrazeDNS</a>
           <a href="{% url 'connection_add' router.pk %}">Другой способ подключения</a>
           <a href="{% url 'panel_access_add' router.pk %}">Только ссылка на панель</a>
@@ -70,13 +76,14 @@
         {% if peer %}
         <details class="channel"{% if wg_connection.firmware_update_available %} data-update{% endif %}{% if setup_wg or not wg_connection %} open{% endif %}>
           <summary><span class="symbol"><svg><use href="#i-lock"/></svg></span>
-            <span class="grow"><strong>WireGuard</strong><small>{{ peer.state }}</small></span>
-            {% if wg_connection %}<span class="state {{ wg_connection.status }}"><i></i>{{ wg_connection.get_status_display }}</span>{% endif %}
+            <span class="grow"><strong>WireGuard</strong><small>RCI · <span data-live="rci">{{ live.fields.rci }}</span></small></span>
+            <span class="state {{ live.tunnel }}" data-live-tunnel aria-live="polite"><i></i><span>{{ live.tunnel_label }}</span></span>
             <svg><use href="#i-right"/></svg>
           </summary>
+          {% if rci_sources %}{% include "panel/wg_setup.html" %}{% endif %}
           {% include "panel/wireguard.html" %}
           {% if wg_connection %}
-            <p>{{ wg_connection.name }} · {{ wg_connection.diagnostic_message }}</p>
+            <p>{{ wg_connection.name }} · <span data-live="rci_note">{{ wg_connection.diagnostic_message }}</span></p>
             {% include "panel/maintenance.html" with c=wg_connection origin="router" %}
           {% endif %}
           {% if router_app %}
@@ -94,7 +101,7 @@
         <details class="channel"{% if c.firmware_update_available %} data-update{% endif %}>
           <summary><span class="symbol gray"><svg><use href="#i-globe"/></svg></span>
             <span class="grow"><strong>{{ c.access_label }}</strong><small title="{{ c.name }}">{{ c.origin_host|default:c.name }}</small></span>
-            <span class="state {{ c.status }}"><i></i>{{ c.get_status_display }}</span><svg><use href="#i-right"/></svg>
+            <span class="state {{ c.status }}" data-live-connection="{{ c.pk }}"><i></i><span>{{ c.get_status_display }}</span></span><svg><use href="#i-right"/></svg>
           </summary>
           <p><strong>{{ c.name }}</strong> · {{ c.diagnostic_message|default:"Данные пока не получены" }} <small>{{ c.checked_at|date:"d.m.Y H:i" }} · Время работы {{ c.uptime_display }}</small></p>
           <a class="secondary" href="{% url 'connection_edit' router.pk c.pk %}">Настроить</a>

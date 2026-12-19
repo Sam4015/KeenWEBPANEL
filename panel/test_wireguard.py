@@ -145,6 +145,98 @@ class PeerTests(TestCase):
     def post(self, action):
         return self.client.post(self.path + "wg/" + action + "/", {"confirm": action}, secure=True)
 
+    def test_live_tunnel_without_apps_is_independent_of_rci(self):
+        self.stamp = int(time.time())
+        self.post("create")
+        peer = WireGuardPeer.objects.get()
+        self.service.reset_mock()
+        url = self.path + "wg/apps/status/"
+
+        def status():
+            response = self.client.get(url, secure=True)
+            self.assertEqual(response.json()["apps"], [])
+            self.assertNotContains(response, peer.public)
+            return response.json()["live"]
+
+        live = status()
+        self.assertEqual((live["tunnel"], live["label"], live["fields"]["rci"]),
+                         ("online", "VPN онлайн", "Не настроен"))
+        self.router.connections.create(name="VPN", method="vpn", wg_peer=peer, status="offline")
+        live = status()
+        self.assertTrue(live["partial"])
+        self.assertEqual((live["tunnel"], live["fields"]["rci"]), ("online", "Недоступен"))
+        peer.handshake = timezone.now() - timedelta(seconds=181)
+        peer.save()
+        self.assertEqual(status()["tunnel"], "offline")
+        peer.checked_at = peer.handshake
+        peer.save()
+        self.assertEqual(status()["tunnel"], "unknown")
+        self.client.force_login(User.objects.create_user(username="other"))
+        self.assertEqual(self.client.get(url, secure=True).status_code, 404)
+        self.service.assert_not_called()
+
+    def test_select_saved_https_only_on_explicit_creation(self):
+        source = self.router.connections.create(
+            name="Office", method="direct", endpoint="https://office.netcraze.link:8443",
+            username="private-user", password="private-password")
+        for url in ("http://home.example.org", "https://home.example.org/path", "https://u@home.example.org"):
+            self.router.connections.create(name=url, method="direct", endpoint=url,
+                                           auth_method="token", password="other")
+        page = self.client.get(self.path, secure=True)
+        for secret in ("private-password", "private-user", source.password):
+            self.assertNotContains(page, secret)
+        option, = page.context["rci_sources"]
+        result = self.client.post(self.path + "wg/create/", {
+            "rci_source": option["value"], "allow_rules": "yes", "hostname": "wrong.example.org",
+        }, secure=True)
+        self.assertIn("?setup=wg", result.url)
+        peer = WireGuardPeer.objects.get()
+        self.assertTrue(peer.firewall_enabled)
+        self.assertEqual(peer.rci.endpoint, source.endpoint)
+        self.assertEqual(peer.rci.password, source.password)
+        self.assertEqual(peer.rci.username, source.username)
+        self.assertFalse(peer.permits.exists())
+        self.assertFalse(peer.apps.exists())
+
+    def test_reuse_rejects_stale_credentials_wrong_router_and_rekey(self):
+        source = self.router.connections.create(name="Home", method="direct", endpoint="https://home.example.org",
+                                                username="user", password="old")
+
+        def choice():
+            return self.client.get(self.path, secure=True).context["rci_sources"][0]["value"]
+
+        old = choice()
+        other = Router.objects.create(owner=self.owner, name="Second")
+        self.client.post(f"/routers/{other.pk}/wg/create/", {"rci_source": old}, secure=True)
+        source.password = "new"
+        source.save()
+        self.client.post(self.path + "wg/create/", {"rci_source": old}, secure=True)
+        self.service.assert_not_called()
+        self.assertFalse(WireGuardPeer.objects.exists())
+        self.post("create")
+        old = choice()
+        self.post("rotate")
+        url = self.path + "wg/reuse-rci/"
+        self.client.post(url, {"rci_source": old, "allow_rules": "yes"}, secure=True)
+        peer = WireGuardPeer.objects.get()
+        self.assertFalse(hasattr(peer, "rci"))
+        self.assertFalse(peer.firewall_enabled)
+        selection = choice()
+        self.client.post(url, {"rci_source": selection}, secure=True)
+        self.client.post(url, {"rci_source": selection, "allow_rules": "yes"}, secure=True)
+        peer.refresh_from_db()
+        self.assertEqual(peer.rci.password, source.password)
+        self.assertFalse(peer.firewall_enabled)
+
+    def test_new_router_consent_waits_for_https(self):
+        self.client.post("/routers/add/", {"name": "Fresh", "via": "wg", "allow_rules": "yes",
+                                           "rci_source": "unrelated"}, secure=True)
+        peer = WireGuardPeer.objects.get()
+        self.assertTrue(peer.firewall_enabled)
+        self.assertFalse(hasattr(peer, "rci"))
+        self.assertIn("HTTPS", peer.firewall_message)
+        self.assertFalse(peer.permits.exists())
+
     def test_multiple_configs_rotation_restart_and_revocation(self):
         self.post("create")
         peer = WireGuardPeer.objects.get()

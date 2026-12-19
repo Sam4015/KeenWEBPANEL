@@ -1,0 +1,20 @@
+<form method="post" class="wg-setup" action="{% if peer %}{% url 'wg_action' router.pk 'reuse-rci' %}{% else %}{% url 'wg_action' router.pk 'create' %}{% endif %}">
+  {% csrf_token %}
+  {% if rci_sources %}
+    {% if peer and rci_sources|length == 1 %}
+      <input type="hidden" name="rci_source" value="{{ rci_sources.0.value }}">
+      <strong>Настроить RCI через WireGuard</strong>
+      <p>Использовать данные входа от <b>{{ rci_sources.0.host }}</b>?</p>
+    {% else %}
+      <label>Данные для HTTPS RCI
+        <select name="rci_source"{% if peer %} required{% endif %} autocomplete="off">
+          <option value="">{% if peer %}Выберите подключение{% else %}Настроить позже{% endif %}</option>
+          {% for source in rci_sources %}<option value="{{ source.value }}">{{ source.host }} · {{ source.name }}</option>{% endfor %}
+        </select>
+      </label>
+    {% endif %}
+    <small>Панель скопирует выбранные данные один раз. Подключение пойдёт через туннель с проверкой сертификата роутера.</small>
+  {% endif %}
+  {% if not peer.firewall_enabled and not peer.permits.exists %}{% include "panel/rule_consent.html" %}{% endif %}
+  <button class="primary wide">{% if peer %}Использовать сохранённый вход{% else %}Создать WireGuard{% endif %}</button>
+</form>

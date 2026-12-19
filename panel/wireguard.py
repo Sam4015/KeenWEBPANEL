@@ -122,7 +122,7 @@ def change(router, operation):
         peer = WireGuardPeer(router=router)
         new_keys(peer)
         peer.save()
-        return
+        return peer
     if not peer or operation not in {"enable", "disable", "rotate", "delete"}:
         raise HubError("Состояние клиента изменилось. Обновите страницу.")
     if operation in {"delete", "rotate"} and (peer.firewall_enabled or peer.permits.exists()):
@@ -158,7 +158,7 @@ def record(peers, result):
     WireGuardPeer.objects.bulk_update(peers, ["checked_at", "registered", "handshake", "rx", "tx"])
 
 
-def synchronize(router=None, operation=None):
+def synchronize(router=None, operation=None, *, setup=None):
     endpoint()
     # Serialize readers of the desired state with modifications and compensation
     # across Gunicorn workers and the timer, including the SQLite commit itself.
@@ -170,7 +170,9 @@ def synchronize(router=None, operation=None):
             try:
                 with transaction.atomic():
                     if operation:
-                        change(router, operation)
+                        created = change(router, operation)
+                        if operation == "create" and setup:
+                            setup(created)
                     peers = inventory()
                     applied = True
                     result = reconcile(peers)

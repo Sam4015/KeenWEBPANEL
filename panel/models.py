@@ -66,19 +66,23 @@ class WireGuardPeer(models.Model):
         return self.router.wireguardlease.ip
 
     @property
-    def state(self):
+    def tunnel(self):
         if not self.enabled:
-            return "Отключён"
+            return "offline", "Отключён"
         if not self.registered:
-            return "Нет на сервере"
+            return "offline", "Нет на сервере"
         now = timezone.now()
         if not self.checked_at or (now - self.checked_at).total_seconds() > 180:
-            return "Нет свежих данных"
+            return "unknown", "Нет свежих данных"
         if not self.handshake:
-            return "Ожидает подключения"
+            return "unknown", "Ожидает подключения"
         if (now - self.handshake).total_seconds() > 180:
-            return "Офлайн"
-        return "Туннель доступен"
+            return "offline", "Офлайн"
+        return "online", "Туннель доступен"
+
+    @property
+    def state(self):
+        return self.tunnel[1]
 
 
 class ManagedPermit(models.Model):

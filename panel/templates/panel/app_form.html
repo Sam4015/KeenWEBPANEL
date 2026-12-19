@@ -29,6 +29,7 @@
       <small>{{ peer.router.name }} · через WireGuard</small>
     </div>
   </div>
+  {% if link %}<p class="setup-note">Добавляем доступ через WireGuard. Ссылка {{ link.domain }} останется доступна до её удаления.</p>{% endif %}
   {{ form.non_field_errors }}
   {% if preset == "keenetic" %}
     {% if form.endpoint %}
@@ -38,7 +39,7 @@
       {% else %}
       <p class="app-intro">Войдите на странице Keenetic. Для автовхода настройте HTTPS и вход по паролю в RCI.</p>
       {% endif %}
-      <details class="app-extra"{% if form.errors %} open{% endif %}><summary>Параметры подключения</summary>
+      <details class="app-extra"{% if link or form.errors %} open{% endif %}><summary>Параметры подключения</summary>
         {{ form.name.as_field_group }}
         <p>{{ form.endpoint.scheme|upper }} · {{ peer.ip }} · порт {{ form.endpoint.port }}</p>
         <a href="{% url 'wg_rci' peer.router_id %}">Настроить управление роутером</a>
@@ -49,7 +50,7 @@
       <a class="app-alt" href="{% url 'wg_app_add' peer.router_id %}?preset=custom">Указать адрес и порт вручную</a>
     {% endif %}
   {% else %}
-    <details class="app-extra"{% if form.errors or preset == "custom" %} open{% endif %}>
+    <details class="app-extra"{% if link or form.errors or preset == "custom" %} open{% endif %}>
       <summary>Название, адрес и порт{% if preset != "custom" %}<small data-target-preview data-ip="{{ peer.ip }}">{{ form.scheme.value|upper }} · {{ form.lan_ip.value|default:peer.ip }}:{{ form.port.value }}</small>{% endif %}</summary>
       {% for field in form %}{% if field.name == "name" or field.name == "lan_ip" or field.name == "scheme" or field.name == "port" %}
         <p>{{ field.label_tag }} {{ field }}{% if field.help_text %}<span class="helptext" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</span>{% endif %}</p>{{ field.errors }}
@@ -62,6 +63,7 @@
     {% if form.instance.encrypted_credentials %}<small>Отключение автовхода удалит сохранённый логин и пароль.</small>{% endif %}
   {% endif %}
   {% if preset != "keenetic" or form.endpoint %}
+    {% if link %}<label class="app-toggle"><input type="checkbox" name="confirm_target" value="yes" required><span>Адрес и порт проверены<small>Они относятся к приложению на роутере «{{ peer.router.name }}».</small></span></label>{% endif %}
     {% if peer.firewall_enabled %}<p class="app-intro">Панель запросит доступ к этому порту в межсетевом экране роутера.</p>{% endif %}
     <button class="primary" type="submit">{% if editing %}Сохранить{% elif preset == "keenetic" %}Добавить Keenetic{% else %}Добавить приложение{% endif %}</button>
   {% endif %}

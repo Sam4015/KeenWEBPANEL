@@ -12,7 +12,9 @@
   {% for link in extra_links %}
     <div class="app-item">
       <span class="symbol gray"><svg><use href="#i-chart"/></svg></span>
-      <div><strong>{{ link.name|default:link.domain }}</strong><small><i class="status-led {{ link.status }}"></i>По ссылке · {{ link.get_status_display }}</small></div>
+      <div><strong>{{ link.name|default:link.domain }}</strong><small><i class="status-led {{ link.status }}"></i>По ссылке · {{ link.get_status_display }}</small>
+        {% if link.offer_vpn %}<a class="via-wg" href="{% url 'wg_app_add' router.pk %}?from_link={{ link.pk }}">Через WireGuard <svg><use href="#i-right"/></svg></a>{% endif %}
+      </div>
       <a class="secondary" href="https://{{ link.domain }}/" target="_blank" rel="noopener noreferrer">Открыть <svg><use href="#i-open"/></svg></a>
       <a class="square" href="{% url 'panel_access_edit' router.pk link.pk %}" aria-label="Изменить {{ link.name }}"><svg><use href="#i-edit"/></svg></a>
     </div>

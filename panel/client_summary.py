@@ -1,6 +1,9 @@
 """Read-only presentation of one router with independent management connections."""
 from urllib.parse import urlsplit
 
+from django.template.defaultfilters import filesizeformat
+from django.utils import timezone
+
 from .models import Connection, DOMAIN_RE, PanelLink
 
 
@@ -15,11 +18,11 @@ def latest(connections, field, timestamp):
     return max(candidates, key=rank, default=None)
 
 
-def connection_state(connections):
+def connection_state(connections, peer=None):
     states = {c.status for c in connections}
-    if Connection.Status.ONLINE in states:
+    if Connection.Status.ONLINE in states or (peer and peer.tunnel[0] == "online"):
         return Connection.Status.ONLINE
-    if states == {Connection.Status.OFFLINE}:
+    if states == {Connection.Status.OFFLINE} or (not states and peer and peer.tunnel[0] == "offline"):
         return Connection.Status.OFFLINE
     return Connection.Status.UNKNOWN
 
@@ -53,7 +56,7 @@ def client_summary(router, panels):
     apps = sorted(peer.apps.all(), key=lambda a: a.icon_kind_order) if peer else []
     wg = next((c for c in connections if peer and c.wg_peer_id == peer.pk), None)
     others = [c for c in connections if not c.wg_peer_id]
-    status = connection_state(connections)
+    status = connection_state(connections, peer)
     model = latest(connections, "device_model", "checked_at")
     firmware = latest(connections, "firmware", "firmware_at")
     uptime = latest(connections, "uptime_seconds", "diagnostics_at")
@@ -79,13 +82,51 @@ def client_summary(router, panels):
         host = address.netloc
         label = service_label(address.hostname or "")
         routes.append({"url": url, "label": host if len(origins) > 1 else label, "name": name, "host": host})
+    live = live_status(peer, connections) if peer else None
+    local_names = {a.name.casefold() for a in apps}
+    for link in panels:
+        label = link.name.casefold()
+        link.offer_vpn = peer and label not in local_names and not (shortcut and label in {"keenui", "keenetic"})
     return {
+        "live": live,
         "router": router, "connections": connections, "peer": peer, "wg_connection": wg,
-        "other_connections": others, "status": status, "status_label": status.label,
+        "other_connections": others, "status": status, "status_label": live["label"] if live else status.label,
         "device_model": model.device_model if model else "", "firmware": firmware, "uptime": uptime,
         "checked": checked, "interfaces": interfaces or wg or next(iter(connections), None),
         "panels": panels, "router_links": links, "extra_links": [p for p in panels if p.kind == PanelLink.Kind.EXTRA],
         "routes": routes, "router_app": shortcut, "apps": [a for a in apps if a != shortcut],
         "updates": [c for c in connections if c.firmware_update_available],
         "partial": status == Connection.Status.ONLINE and any(c.status == Connection.Status.OFFLINE for c in connections),
+    }
+
+
+def live_status(peer, connections):
+    """Public status fields only. Polling the card must never probe the router."""
+    def stamp(value, fmt="%d.%m.%Y %H:%M:%S"):
+        return timezone.localtime(value).strftime(fmt) if value else "—"
+
+    wg = next((c for c in connections if c.wg_peer_id == peer.pk), None)
+    state = connection_state(connections, peer)
+    online = any(c.status == "online" for c in connections)
+    checked = max((c.checked_at for c in connections if c.checked_at), default=None)
+    tunnel, detail = peer.tunnel
+    rci = "Не настроен"
+    if wg:
+        rci = {"unknown": "Ожидает проверки", "offline": "Недоступен"}.get(wg.status, wg.get_status_display())
+    return {
+        "tunnel": tunnel, "tunnel_label": "Онлайн" if tunnel == "online" else detail,
+        "state": state, "label": "VPN онлайн" if state == "online" and not online else state.label,
+        "partial": state == "online" and any(c.status == "offline" for c in connections),
+        "connections": {str(c.pk): {"status": c.status, "label": c.get_status_display()} for c in connections},
+        "joined": bool(peer.handshake),
+        "fields": {
+            "registered": "Есть" if peer.registered else "Нет",
+            "checked": "Проверено " + stamp(checked, "%d.%m %H:%M") if checked else "",
+            "handshake": stamp(peer.handshake), "refreshed": stamp(peer.checked_at),
+            "traffic": f"{filesizeformat(peer.rx)} / {filesizeformat(peer.tx)}",
+            "rci": rci,
+            "rci_checked": stamp(wg.checked_at if wg else None, "%d.%m %H:%M"),
+            "rci_note": wg.diagnostic_message if wg else "",
+            "rules": peer.firewall_message, "rules_checked": stamp(peer.firewall_checked_at, "%d.%m %H:%M"),
+        },
     }

@@ -15,7 +15,7 @@
         {% if wg_available %}
         <label class="choice">
           <span class="row"><span class="symbol"><svg><use href="#i-lock"/></svg></span><span class="grow">WireGuard<small>Через VPN-туннель</small></span><input type="radio" name="via" value="wg"{% if not form.errors %} checked{% endif %}></span>
-          <small>Для локальных приложений и роутеров без публичного адреса. Потребуется импортировать файл на роутере.</small>
+          <small>Для локальных приложений и роутеров без публичного адреса. CrazeDNS не нужен.</small>
         </label>
         {% endif %}
         <label class="choice">
@@ -30,8 +30,9 @@
       <button type="button" class="back-link" data-prev>← Изменить способ</button>
       <h3 data-setup-title></h3>
       <div data-wg-intro>
-        <p>Панель создаст клиента и подключение WireGuard. В карточке скачайте конфигурацию, импортируйте её на роутер и включите туннель.</p>
-        <p>После подключения настройте управление роутером через RCI.</p>
+        <p>Скачайте конфигурацию из карточки, импортируйте её на роутер и включите туннель. Статус обновится автоматически.</p>
+        <p>Для управления через RCI один раз введите логин и пароль роутера или токен. WireGuard не передаёт эти данные.</p>
+        {% include "panel/rule_consent.html" %}
       </div>
       <fieldset data-https-fields disabled>
         {{ form.method }}
