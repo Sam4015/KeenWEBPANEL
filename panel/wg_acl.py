@@ -154,10 +154,16 @@ class RouterACL:
 
     def snapshot(self):
         rows = self.request("show/rc/access-list")
+        # On KeeneticOS 5.1.10 the empty IPv4 ACL collection can be {}.
+        # Only the literal empty object is equivalent to an empty list.
+        if rows == {}:
+            rows = []
         if not isinstance(rows, list) or not all(
                 isinstance(r, dict) and isinstance(r.get("acl"), str) and r["acl"] for r in rows):
-            raise FirewallError(INVALID)
+            raise FirewallError("Неизвестный формат правил IPv4 в RCI. Изменения остановлены.")
         groups = bindings(self.request("show/rc/interface"), self.device)
+        if not rows and groups:
+            raise FirewallError("RCI вернул пустой список правил при наличии привязок. Изменения остановлены.")
         if not set(groups.get((self.device, "in"), [])).issubset({r["acl"] for r in rows}):
             raise FirewallError(INVALID)
         return Snapshot(rows, groups, self.device)

@@ -29,6 +29,7 @@ class FirewallTests(TestCase):
             auth_method="token", password="fernet$" + encrypt_secret("private-token"))
         self.path = f"/routers/{router.pk}/wg/"
         self.rows, self.groups = [RULE.copy()], [GROUP.copy()]
+        self.empty_acl = []
         self.config = {"Wireguard1": {"ip": {"access-group": self.groups}}, "Bridge0": {}}
         self.devices = [WG, {"id": "Bridge0", "address": LAN}]
         self.commands = []
@@ -47,7 +48,7 @@ class FirewallTests(TestCase):
                 return handler.send_error(403)
             reply(handler, {"/rci/show/interface": self.devices, "/rci/show/rc/interface": self.config,
                             "/rci/show/rc/interface/Wireguard1/ip": self.config["Wireguard1"].get("ip", {}),
-                            "/rci/show/rc/access-list": self.rows}[handler.path])
+                            "/rci/show/rc/access-list": self.rows or self.empty_acl}[handler.path])
 
         def post(handler):
             if handler.path != "/rci/" or handler.headers.get("X-NDMA-TKN") != "private-token":
@@ -181,6 +182,44 @@ class FirewallTests(TestCase):
         self.assertIn("Отзыв подтверждён", self.sync())
         self.assertFalse(self.peer.permits.exists())
         self.assertEqual((self.rows, self.groups), ([RULE], [GROUP]))
+
+    def test_first_and_last_permission_with_keenetic_empty_object(self):
+        # KeeneticOS 5.1.10 returns {} before the first and after the last rule.
+        self.empty_acl = {}
+        self.rows.clear()
+        self.groups.clear()
+        self.toggle()
+        awg = self.app(2222)
+        self.assertIn("Привязано правил панели — 1", self.sync())
+        rule = self.peer.permits.get()
+        self.assertTrue(rule.attached)
+        self.assertEqual(self.commands, [
+            f"access-list {rule.label} permit tcp 10.77.0.1 255.255.255.255 {LAN} 255.255.255.255 port eq 2222",
+            f"interface Wireguard1 ip access-group {rule.label} in"])
+        self.sync()
+        self.assertEqual(len(self.commands), 2)
+        awg.delete()
+        self.sync()
+        self.assertEqual(self.commands[2:], [
+            f"no interface Wireguard1 ip access-group {rule.label} in", f"no access-list {rule.label}"])
+        self.assertFalse(self.peer.permits.exists())
+        self.assertFalse(self.groups or self.rows)
+
+    def test_reject_ambiguous_acl_snapshot_even_on_other_interface(self):
+        self.rows.clear()
+        self.toggle()
+        self.app(2222)
+        self.empty_acl = {}
+        self.sync()  # Active group but no ACL entries
+        self.groups.clear()
+        self.config["Bridge0"] = {"ip": {"access-group": [dict(GROUP, direction="out")]}}
+        self.sync()
+        self.config["Bridge0"] = {}
+        for malformed in ({"acl": []}, {"status": "error"}, None, [None]):
+            self.empty_acl = malformed
+            self.sync()
+        self.assertFalse(self.commands)
+        self.assertFalse(self.peer.permits.exists())
 
     def test_empty_configuration_reboot_and_port_change(self):
         self.rows.clear()

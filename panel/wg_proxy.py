@@ -308,11 +308,23 @@ async def entry(request, host_id):
 async def gateway(request):
     try:
         return await dispatch(request)
+    except web.HTTPForbidden:
+        # Only local rejections reach this handler. Responses from the app
+        # (including upstream 403s) are streamed unchanged by exchange().
+        message = ("Прокси не принял одноразовый вход. Вернитесь в карточку клиента и нажмите «Открыть» один раз."
+                   if request.raw_path == ENTRY else
+                   "Прокси отклонил запрос. Откройте приложение заново из карточки клиента и разрешите cookie.")
+        return web.Response(status=403, headers=SECURITY, text=message)
     except LoginError:
         return web.Response(status=502, headers=SECURITY, text=(
             "Не удалось войти в приложение. Проверьте способ входа, логин и пароль в карточке роутера."
         ))
-    except (ClientError, asyncio.TimeoutError, OSError, ValueError, CookieError):
+    except asyncio.TimeoutError:
+        return web.Response(status=502, headers=SECURITY, text=(
+            "Приложение не ответило вовремя. Проверьте его адрес и порт, а также раздел "
+            "«WireGuard → Межсетевой экран» в карточке клиента."
+        ))
+    except (ClientError, OSError, ValueError, CookieError):
         return web.Response(status=502, headers=SECURITY,
                             text="Нет ответа от приложения. Проверьте подключение, протокол и порт.")
 

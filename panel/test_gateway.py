@@ -28,6 +28,9 @@ class GatewayTests(TransactionTestCase):
         # A no-referrer navigation can send Origin: null on the cross-site POST.
         self.assertContains(response, 'name="referrer" content="strict-origin"')
         html = response.content.decode()
+        self.assertIn("<noscript>", html)
+        self.assertNotIn("<button", re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S))
+        self.assertEqual(html.count("form.submit()"), 1)
         self.ticket = re.search('name="ticket" value="([^"]+)"', html)[1]
         self.host = re.search('action="https://([^/]+)', html)[1]
 
@@ -69,6 +72,8 @@ class GatewayTests(TransactionTestCase):
                 async for message in ws:
                     await ws.send_str("hello " + message.data)
                 return ws
+            if request.path == "/denied":
+                return web.Response(status=403, text="Application denied access")
             if request.path == "/bad":
                 raise web.HTTPFound("http://169.254.169.254/")
             if request.path == "/redirect":
@@ -102,7 +107,11 @@ class GatewayTests(TransactionTestCase):
                 self.assertEqual(entry.status, 403)
                 return
             self.assertEqual(entry.status, 200)
-            self.assertEqual((await client.post(url(ENTRY), data=data, headers=auth)).status, 403)
+            replay = await client.post(url(ENTRY), data=data, headers=auth)
+            self.assertEqual(replay.status, 403)
+            self.assertIn("одноразовый вход", await replay.text())
+            self.assertNotIn(self.ticket, await replay.text())
+            self.assertIn("no-store", replay.headers["Cache-Control"])
             cookie = entry.cookies[AUTH]
             self.assertTrue(cookie["secure"] and cookie["httponly"])
             headers["Cookie"] = f"{AUTH}={cookie.value}; sessionid=must-not-leak; csrftoken=csrf"
@@ -115,8 +124,11 @@ class GatewayTests(TransactionTestCase):
             with self.assertRaises(WSServerHandshakeError):
                 await client.ws_connect(url("/ws"), headers=cross)
             self.assertFalse(received)
-
             with patch("panel.wg_proxy.device_socket", LocalDial):
+                denied = await client.get(url("/denied"), headers=headers)
+                self.assertEqual(denied.status, 403)
+                self.assertEqual(await denied.text(), "Application denied access")
+                received.clear()
                 headers["Origin"] = origin
                 first = await client.get(url("/"), headers=headers)
                 self.assertEqual(first.status, 200)

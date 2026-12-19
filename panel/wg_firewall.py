@@ -104,7 +104,7 @@ def reconcile(peer):
         ensure(api, permit)
     if not peer.firewall_enabled:
         return "Отзыв подтверждён. Управляемых правил нет."
-    return " ".join([f"Привязано правил панели — {len(desired) - len(notes)}.", *notes])
+    return " ".join([f"{api.device} · Привязано правил панели — {len(desired) - len(notes)}.", *notes])
 
 
 def sync_firewalls():
