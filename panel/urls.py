@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from django import forms
 from django.conf import settings
 from . import wg_firewall, wg_health, wg_setup, wg_views, wireguard
-from .client_summary import client_summary, connection_state, latest
+from .client_summary import client_summary, connection_state, https_origin, latest
 
 from django.contrib import messages
 from django.contrib.auth import views as auth_views
@@ -473,7 +473,36 @@ def connection_edit(request, pk, connection_pk):
             router.save(update_fields=["name"])
         refresh_connection(connection)
         return redirect("router", pk=pk)
-    return render(request, "panel/form.html", {"title": f"Подключение · {connection.name}", "form": form})
+    connection.origin_host = urlsplit(https_origin(connection)).netloc
+    return render(request, "panel/form.html", {
+        "title": f"Подключение · {connection.name}", "form": form,
+        "router": router, "removable_connection": connection,
+    })
+
+
+@must_rotate
+@require_POST
+@wg_views.serialized
+@transaction.atomic
+def connection_delete(request, pk, connection_pk):
+    router = get_object_or_404(Router, owner=request.user, pk=pk)
+    connection = get_object_or_404(router.connections, pk=connection_pk)
+    is_rci = connection.wg_peer_id is not None
+    if request.POST.get("confirm") != ("delete-rci" if is_rci else "delete-connection"):
+        return HttpResponseBadRequest("Подтвердите удаление выбранного подключения.")
+    if is_rci:
+        peer = get_object_or_404(WireGuardPeer, pk=connection.wg_peer_id, router=router)
+        if peer.deleting:
+            return redirect("router", pk=pk)
+        if peer.permits.exists():
+            # The worker needs these credentials until every owned ACL is gone.
+            messages.error(request, "Доступ RCI сохранён. Дождитесь отзыва правил панели в разделе «Межсетевой экран».")
+            return redirect("router", pk=pk)
+        wg_views.clear_management(peer)
+    connection.delete()
+    messages.success(request, "Доступ RCI удалён. Туннель WireGuard сохранён." if is_rci else
+                     f"Подключение «{connection.name}» удалено. Клиент сохранён.")
+    return redirect("router", pk=pk)
 
 
 @must_rotate
@@ -727,6 +756,7 @@ urlpatterns = [
     path("routers/<int:pk>/panels/<int:panel_pk>/delete/", panel_access_delete, name="panel_access_delete"),
     path("routers/<int:pk>/connections/add/", connection_add, name="connection_add"),
     path("routers/<int:pk>/connections/<int:connection_pk>/", connection_edit, name="connection_edit"),
+    path("routers/<int:pk>/connections/<int:connection_pk>/delete/", connection_delete, name="connection_delete"),
     path("routers/<int:pk>/connections/<int:connection_pk>/check/", connection_check, name="connection_check"),
     path("routers/<int:pk>/connections/<int:connection_pk>/interfaces/order/", interface_order, name="interface_order"),
     path("routers/<int:pk>/connections/<int:connection_pk>/interfaces/visibility/", interface_visibility, name="interface_visibility"),

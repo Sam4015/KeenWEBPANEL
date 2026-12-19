@@ -1,0 +1,9 @@
+{% if peer.firewall_enabled %}
+  <p>В разделе «Межсетевой экран» нажмите «Отключить и отозвать правила». Панели нужен доступ к роутеру, пока она удаляет свои правила.</p>
+{% else %}
+  <p>Панель ещё отзывает свои правила. Оставьте туннель и доступ RCI включёнными до завершения отзыва.</p>
+{% endif %}
+<div class="client-dialog-actions">
+  <button type="button" class="secondary" data-dismiss autofocus>Закрыть</button>
+  <a class="primary" href="{% url 'router' router.pk %}?setup=wg#wg-firewall" data-dismiss>К правилам</a>
+</div>

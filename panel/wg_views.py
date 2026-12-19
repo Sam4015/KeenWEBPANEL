@@ -142,12 +142,23 @@ def action(request, pk, operation):
                 return response
         else:
             synchronize(router, operation)
-        messages.success(request, "Состояние WireGuard обновлено.")
+        messages.success(request, "WireGuard удалён с сервера. Клиент сохранён. Удалите старый профиль на Keenetic."
+                         if operation == "delete" else "Состояние WireGuard обновлено.")
     except HubError as exc:
         messages.error(request, str(exc))
     except InvalidToken:
         messages.error(request, "Не удалось расшифровать ключ. Проверьте резервную копию секрета панели.")
     return redirect("router", pk=pk)
+
+
+def clear_management(peer):
+    # The Keenetic shortcut depends on the RCI profile. Cascading its grants
+    # closes only this shortcut's sessions, leaving other local apps intact.
+    peer.apps.filter(login_mode__in=ROUTER_MODES).delete()
+    peer.firewall_enabled = peer.firewall_http = False
+    peer.firewall_message = ""
+    peer.firewall_checked_at = None
+    peer.save(update_fields=["firewall_enabled", "firewall_http", "firewall_message", "firewall_checked_at"])
 
 
 def revoke_shortcuts(peer):
@@ -174,7 +185,7 @@ def access(request, pk):
     action = request.POST.get("access")
     form = wg_setup.RouterLogin(request.POST if action == "password" else None,
                                  initial={"wg_username": (current and current.username) or "admin"})
-    context = {"router": peer.router, "login": form, "saved": saved,
+    context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,
                "pin": current.wg_tls_pin if pinned else ""}
 
     def show():
@@ -313,7 +324,10 @@ def rci(request, pk):
         pending(peer)
         messages.success(request, "Настройки RCI сохранены. Для проверки связи нажмите «Проверить сейчас».")
         return redirect("router", pk=pk)
-    return render(request, "panel/form.html", {"title": f"RCI через WireGuard · {peer.ip}", "form": form})
+    return render(request, "panel/form.html", {
+        "title": f"RCI через WireGuard · {peer.ip}", "form": form,
+        "router": peer.router, "peer": peer, "removable_connection": getattr(peer, "rci", None),
+    })
 
 
 class RouterShortcutForm(forms.ModelForm):

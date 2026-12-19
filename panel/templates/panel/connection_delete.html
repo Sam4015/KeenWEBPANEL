@@ -1,0 +1,22 @@
+<button type="button" class="danger-button" data-modal="delete-connection-{{ connection.pk }}" aria-haspopup="dialog">
+  {% if connection.wg_peer_id %}Удалить доступ RCI{% else %}Удалить подключение{% endif %}
+</button>
+<dialog id="delete-connection-{{ connection.pk }}" aria-labelledby="delete-title-{{ connection.pk }}">
+  <h2 id="delete-title-{{ connection.pk }}">{% if connection.wg_peer_id %}Удалить доступ RCI?{% else %}Удалить подключение?{% endif %}</h2>
+  <p><strong>{{ router.name }}</strong> · {% if connection.wg_peer_id %}WireGuard · {{ peer.ip }}{% else %}{{ connection.origin_host|default:connection.name }}{% endif %}</p>
+  {% if connection.wg_peer_id and peer.permits.exists %}
+    {% include "panel/connection_firewall.html" %}
+  {% else %}
+    {% if connection.wg_peer_id %}
+      <p>Панель удалит сохранённые данные входа и ярлык Keenetic для этого туннеля. {% if peer.firewall_enabled %}Автоматическое управление правилами выключится.{% endif %}</p>
+      <p>Туннель, остальные приложения и клиент сохранятся. Управление можно подключить заново.</p>
+    {% else %}
+      <p>Панель удалит данные входа и результаты проверок этого подключения. Клиент, другие подключения и отдельно сохранённые ссылки останутся.</p>
+    {% endif %}
+    <form method="post" class="client-dialog-actions" action="{% url 'connection_delete' router.pk connection.pk %}">
+      {% csrf_token %}
+      <button type="button" class="secondary" data-dismiss autofocus>Отмена</button>
+      <button type="submit" class="danger-button" name="confirm" value="{% if connection.wg_peer_id %}delete-rci{% else %}delete-connection{% endif %}">Удалить</button>
+    </form>
+  {% endif %}
+</dialog>

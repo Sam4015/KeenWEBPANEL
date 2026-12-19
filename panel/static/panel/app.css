@@ -188,7 +188,7 @@ dialog .form-card { margin:14px 0 }
 .router-delete-footer { margin-top:var(--gap); text-align:center }
 .access-card { display:grid; gap:16px }
 .access-card code { display:block; font-size:13px; overflow-wrap:anywhere; margin:6px 0 12px }
-.access-card .secondary { width:100% }
+.access-card .access-help .secondary { width:100% }
 .access-card .access-help { border-top:1px solid var(--line); padding-top:14px }
 [data-wg-intro] { min-width:0 }
 [data-wg-intro] p:first-child { margin:8px 0 }

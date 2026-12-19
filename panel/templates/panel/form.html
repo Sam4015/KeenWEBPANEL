@@ -10,6 +10,9 @@
     {% if request.resolver_match.url_name == 'panels_edit' %}<p class="muted">Домены клиентов редактируются в их карточках. Чтобы убрать отдельный домен, очистите его поле и сохраните.</p>{% endif %}
     {{ form.as_p }}<button class="primary wide">Сохранить</button>
   </form>
+  {% if removable_connection and not peer.deleting %}
+    <div class="wg-actions">{% include "panel/connection_delete.html" with connection=removable_connection %}</div>
+  {% endif %}
   {% if delete_url %}
   <form method="post" action="{{ delete_url }}" class="form-card danger-form" onsubmit="return confirm('Удалить эту панель? Это действие нельзя отменить.')">{% csrf_token %}
     <details><summary class="danger-text">{{ delete_label }}</summary><p>Адрес будет удалён из списка клиента.</p><button class="danger-button">Удалить панель</button></details>

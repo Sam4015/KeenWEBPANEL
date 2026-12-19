@@ -39,6 +39,9 @@
       </details>
     {% endif %}
     <a class="access-help" href="{% url 'wg_rci' router.pk %}">Дополнительно · домен, другой порт или токен</a>
+    {% if wg_connection and not peer.deleting %}
+      {% include "panel/connection_delete.html" with connection=wg_connection %}
+    {% endif %}
   </section>
 </div>
 {% endblock %}

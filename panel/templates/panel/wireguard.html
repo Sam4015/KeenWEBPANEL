@@ -16,6 +16,7 @@
       {% else %}
         <a class="secondary button-link" href="{% url 'wg_rci' router.pk %}">Изменить доступ</a>
       {% endif %}
+      {% if wg_connection %}{% include "panel/connection_delete.html" with connection=wg_connection %}{% endif %}
     </div>
     <details class="action-fold" id="wg-management"><summary>Управление туннелем</summary>
     <div class="wg-actions">
@@ -25,8 +26,23 @@
         <form method="post" action="{% url 'wg_action' router.pk 'enable' %}">{% csrf_token %}<button class="secondary">Включить</button></form>
       {% endif %}
       <form method="post" action="{% url 'wg_action' router.pk 'rotate' %}" onsubmit="return confirm('Отозвать ключ? Потребуется импорт нового файла.')">{% csrf_token %}<button class="secondary" name="confirm" value="rotate">Перевыпустить</button></form>
-      <form method="post" action="{% url 'wg_action' router.pk 'delete' %}" onsubmit="return confirm('Отозвать ключ и удалить настройки RCI и приложений WireGuard?')">{% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить WireGuard</button></form>
+      <button type="button" class="danger-button" aria-haspopup="dialog" data-modal="delete-tunnel">Удалить WireGuard</button>
     </div>
+    <dialog id="delete-tunnel" aria-labelledby="delete-tunnel-title">
+      <h2 id="delete-tunnel-title">Удалить WireGuard?</h2>
+      <p>{{ router.name }} · {{ peer.ip }}</p>
+      {% if peer.firewall_enabled or peer.permits.exists %}
+        {% include "panel/connection_firewall.html" %}
+      {% else %}
+        <p>Панель отзовёт ключ на сервере и удалит доступ RCI и все приложения этого туннеля. Профиль на Keenetic останется.</p>
+        <p>Клиент, сохранённые ссылки и другие подключения сохранятся.</p>
+        <form method="post" class="client-dialog-actions" action="{% url 'wg_action' router.pk 'delete' %}">
+          {% csrf_token %}
+          <button type="button" class="secondary" data-dismiss autofocus>Отмена</button>
+          <button type="submit" class="danger-button" name="confirm" value="delete">Удалить WireGuard</button>
+        </form>
+      {% endif %}
+    </dialog>
     </details>
     <details class="wg-firewall" id="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
       <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>

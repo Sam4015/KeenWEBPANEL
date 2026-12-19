@@ -107,7 +107,10 @@
             <span class="state {{ c.status }}" data-live-connection="{{ c.pk }}"><i></i><span>{{ c.get_status_display }}</span></span><svg><use href="#i-right"/></svg>
           </summary>
           <p><strong>{{ c.name }}</strong> · {{ c.diagnostic_message|default:"Данные пока не получены" }} <small>{{ c.checked_at|date:"d.m.Y H:i" }} · Время работы {{ c.uptime_display }}</small></p>
-          <a class="secondary" href="{% url 'connection_edit' router.pk c.pk %}">Настроить</a>
+          <div class="wg-actions">
+            <a class="secondary" href="{% url 'connection_edit' router.pk c.pk %}">Настроить</a>
+            {% include "panel/connection_delete.html" with connection=c %}
+          </div>
           {% include "panel/maintenance.html" with origin="router" %}
         </details>
         {% empty %}{% if not peer %}<p class="muted">Подключений пока нет. Добавьте способ управления роутером.</p>{% endif %}{% endfor %}
