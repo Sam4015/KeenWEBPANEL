@@ -140,9 +140,12 @@ class RouterACL:
         self.state = self.snapshot()
 
     def request(self, path, command=None):
+        return self.exchange(path, {"parse": command} if command is not None else None)
+
+    def exchange(self, path, payload=None):
         req = Request(self.base + path)
-        if command is not None:
-            req.data = json.dumps({"parse": command}).encode()
+        if payload is not None:
+            req.data = json.dumps(payload).encode()
             req.add_header("Content-Type", "application/json")
         with self.opener.open(req, timeout=6) as response:
             raw = response.read(LIMIT + 1)

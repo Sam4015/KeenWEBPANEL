@@ -14,7 +14,8 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from .wg_config import render
-from .models import DOMAIN_RE, Connection, PanelLink, ProxyGrant, Router, WireGuardLease, WireGuardPeer
+from .models import (DOMAIN_RE, Connection, PanelLink, ProxyGrant, RemovalNotice, RemovalResult,
+                     Router, WireGuardLease, WireGuardPeer)
 from .secrets import encrypt_secret, decrypt_secret
 
 
@@ -112,8 +113,9 @@ def release_client(router):
 def expire_leases():
     # Keep no customer identity. Do not reuse the slot for the lifetime of a
     # gateway session. Never release a reservation still attached to a router.
-    WireGuardLease.objects.filter(
-        router=None, released_at__lte=timezone.now() - timedelta(minutes=15)).delete()
+    cutoff = timezone.now() - timedelta(minutes=15)
+    RemovalNotice.objects.filter(created_at__lte=cutoff).delete()
+    WireGuardLease.objects.filter(router=None, released_at__lte=cutoff).delete()
 
 
 def allocate(router):
@@ -141,6 +143,10 @@ def change(router, operation):
     if operation == "delete-client":
         if not peer or not peer.deleting or peer.firewall_enabled or peer.permits.exists():
             raise HubError("Удаление отложено до завершения отзыва правил.")
+        if peer.profile_cleanup == RemovalResult.REQUESTED:
+            raise HubError("Ожидаем проверки профиля на роутере.")
+        if peer.profile_cleanup:
+            RemovalNotice.objects.create(owner_id=router.owner_id, name=router.name, result=peer.profile_cleanup)
         peer.delete()
         release_client(router)
         return

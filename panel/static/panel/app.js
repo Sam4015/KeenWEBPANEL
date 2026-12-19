@@ -133,6 +133,28 @@ document.querySelectorAll("[data-modal]").forEach(button => {
 document.querySelectorAll("[data-dismiss]").forEach(button => {
   button.addEventListener("click", () => button.closest("dialog").close());
 });
+const deleting = [...document.querySelectorAll("[data-deleting]")];
+if (deleting.length) {
+  const clients = document.querySelector("main").dataset.clientsUrl;
+  async function checkRemoval() {
+    if (!document.hidden && !document.querySelector("dialog[open]")) {
+      try {
+        const response = await fetch(clients, {headers: {Accept: "application/json"}, cache: "no-store",
+          credentials: "same-origin", mode: "same-origin", redirect: "error"});
+        if (response.ok) {
+          const pending = (await response.json()).deleting;
+          if (deleting.some(row => !pending.includes(Number(row.dataset.deleting)))) {
+            location.replace(clients);
+            return;
+          }
+        }
+      } catch { /* The background job continues even if a poll fails. */ }
+    }
+    setTimeout(checkRemoval, 8000);
+  }
+  setTimeout(checkRemoval, 3000);
+}
+
 document.querySelector("#client-delete form")?.addEventListener("submit", event => {
   const button = event.currentTarget.querySelector("[type=submit]");
   button.disabled = true;

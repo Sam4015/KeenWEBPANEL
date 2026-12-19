@@ -6,6 +6,12 @@
   <h1>Клиенты <span class="count">{{ clients|length }}</span></h1>
   {% if clients %}<label class="search"><svg><use href="#i-search"/></svg><input type="search" aria-label="Поиск клиентов" placeholder="Имя или модель" data-search></label>{% endif %}
 </header>
+{% for receipt in removals %}
+  <div class="notice {% if receipt.result == 'confirmed' %}success{% else %}warning{% endif %}" role="status">
+    <strong>Клиент «{{ receipt.name }}» удалён. Ключ на сервере отозван.</strong>
+    <p>{{ receipt.get_result_display }}</p>
+  </div>
+{% endfor %}
 {% if update_count %}<p class="update">Доступно обновление KeeneticOS · {{ update_count }}</p>{% endif %}
 {% if clients %}
 <div role="table" class="client-table" aria-label="Клиенты">
@@ -17,7 +23,7 @@
   <article class="client-row" role="row" data-client="{{ router.name }} {{ item.device_model }}">
     {% if item.peer.deleting %}
     <div role="cell"><a href="{% url 'router' router.pk %}"><strong>{{ router.name }}</strong><small>Удаление выполняется</small></a></div>
-    <div role="cell" class="removal-note">{{ item.peer.firewall_message }}</div>
+    <div role="cell" class="removal-note" data-deleting="{{ router.pk }}">{{ item.peer.firewall_message }}</div>
     <div role="cell" class="row-actions"><a class="secondary" href="{% url 'router' router.pk %}">Подробности</a></div>
     {% else %}
     <div role="cell">

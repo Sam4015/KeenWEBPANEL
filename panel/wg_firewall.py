@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from .models import ManagedPermit, WireGuardPeer
 from .wg_acl import FirewallError, RouterACL
+from .wg_removal import cleanup_profile
 from .wireguard import HubError, network, synchronize
 
 
@@ -129,6 +130,7 @@ def sync_firewalls(peer_id=None):
                     if peer.deleting:
                         # Keep the RCI route until every owned binding and ACL
                         # has been read back as absent. Commit hub and DB together.
+                        cleanup_profile(peer)
                         synchronize(peer.router, "delete-client")
                         continue
                 except (FirewallError, HubError) as exc:

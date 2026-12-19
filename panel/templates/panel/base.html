@@ -22,7 +22,7 @@
       <div class="row">{% if request.is_secure %}<span class="badge online"><i></i>HTTPS</span>{% endif %}<button class="square" id="theme-toggle" aria-label="Сменить тему"><svg><use href="#i-theme"/></svg></button></div>
     </header>
 {% endif %}
-<main class="{% if user.is_authenticated %}shell{% else %}login-shell{% endif %}">
+<main data-clients-url="{% url 'clients' %}" class="{% if user.is_authenticated %}shell{% else %}login-shell{% endif %}">
   {% for message in messages %}<div class="notice {{ message.tags }}" role="status">{{ message }}</div>{% endfor %}
   {% block content %}{% endblock %}
 </main>
@@ -32,5 +32,5 @@
 </div>
 {% include "panel/create_dialog.html" with form=client_create_form %}
 {% endif %}
-<script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8-client-ui-5" defer></script>
+<script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8-client-ui-6" defer></script>
 </body></html>

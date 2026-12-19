@@ -9,11 +9,18 @@
   <h2 id="delete-title">Удалить клиента «{{ client_title }}»?</h2>
   <p>Панель удалит подключения, ссылки и сохранённые данные входа этого клиента. Это действие нельзя отменить.</p>
   {% if peer %}
-    <p>Сеансы приложений закроются. Панель отзовёт свои правила на роутере и удалит ключ клиента с сервера WireGuard. Ручные правила сохранятся.</p>
-    {% if peer.permits.exists %}<small>Если роутер не ответит, панель повторит удаление автоматически. До отзыва правил оставьте туннель включённым.</small>{% endif %}
+    <p>Панель закроет сеансы, отзовёт свои правила и удалит ключ с сервера WireGuard.</p>
+    {% if peer.rci %}
+      <p>На Keenetic удалим только выделенный туннель панели после сверки ключей. Другие VPN и ручные правила сохранятся.</p>
+      <small>Панель сохранит настройки роутера, только если не обнаружит других несохранённых изменений. Результат появится в списке клиентов.</small>
+    {% else %}
+      <p>Нет доступа к управлению Keenetic. Импортированный профиль на роутере потребуется удалить вручную.</p>
+    {% endif %}
+    {% if peer.permits.exists %}<small>Оставьте туннель включённым. Если роутер не ответит, панель повторит отзыв правил автоматически.</small>{% endif %}
   {% endif %}
   <form method="post" action="{% url 'router_delete' router.pk %}" class="client-dialog-actions">
     {% csrf_token %}
+    {% if peer %}<input type="hidden" name="remove_profile" value="yes">{% endif %}
     <input type="hidden" name="confirm" value="delete-client">
     <button type="button" class="secondary" data-dismiss autofocus>Отмена</button>
     <button type="submit" class="danger-button">Подтвердить удаление</button>

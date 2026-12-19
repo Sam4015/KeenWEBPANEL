@@ -47,6 +47,24 @@ class WireGuardLease(models.Model):
     ip = models.GenericIPAddressField(protocol="IPv4", unique=True)
 
 
+class RemovalResult(models.TextChoices):
+    REQUESTED = "requested", "Ожидаем проверки профиля WireGuard."
+    UNAVAILABLE = "unavailable", "Нет доступа к управлению Keenetic. Проверьте и удалите профиль WireGuard на роутере вручную."
+    PROTECTED = "protected", "Не удалось подтвердить, что профиль используется только панелью. Проверьте его на Keenetic вручную."
+    UNCERTAIN = "uncertain", "Keenetic не подтвердил удаление. Связь могла оборваться вместе с туннелем. Проверьте профиль на роутере."
+    REJECTED = "rejected", "Keenetic отклонил удаление или профиль остался на роутере. Проверьте права и удалите профиль вручную."
+    VOLATILE = "volatile", "В текущей конфигурации профиля нет. Сохранение не подтверждено. Проверьте настройки Keenetic до перезагрузки."
+    CONFIRMED = "confirmed", "Профиля панели нет в текущей и сохранённой конфигурации Keenetic."
+
+
+class RemovalNotice(models.Model):
+    """Short-lived owner-only receipt for a completed background deletion."""
+    owner = models.ForeignKey(User, on_delete=models.CASCADE)
+    name = models.CharField(max_length=100)
+    result = models.CharField(max_length=16, choices=RemovalResult.choices)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
 class WireGuardPeer(models.Model):
     router = models.OneToOneField(Router, related_name="wg", on_delete=models.PROTECT)
     public = models.CharField(max_length=44, unique=True)
@@ -54,6 +72,7 @@ class WireGuardPeer(models.Model):
     enabled = models.BooleanField(default=True)
     registered = models.BooleanField(default=False)
     deleting = models.BooleanField(default=False, editable=False)
+    profile_cleanup = models.CharField(max_length=16, choices=RemovalResult.choices, blank=True, editable=False)
     firewall_http = models.BooleanField(default=False, editable=False)
     firewall_enabled = models.BooleanField(default=False)
     firewall_message = models.CharField(max_length=500, blank=True)
