@@ -130,7 +130,15 @@ document.querySelectorAll("[data-modal]").forEach(button => {
   button.addEventListener("click", () => document.getElementById(button.dataset.modal).showModal());
 });
 document.querySelectorAll("[data-dismiss]").forEach(button => {
-  button.addEventListener("click", () => button.closest("dialog").close());
+  button.addEventListener("click", () => {
+    button.closest("dialog").close();
+    if (!button.dataset.openSection) return;
+    const section = document.getElementById(button.dataset.openSection);
+    section.closest(".channel").open = true;
+    section.open = true;
+    section.querySelector("summary").focus({preventScroll:true});
+    section.scrollIntoView({block:"center"});
+  });
 });
 
 document.querySelector("[data-search]")?.addEventListener("input", event => {

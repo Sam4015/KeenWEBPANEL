@@ -185,7 +185,7 @@ dialog h2 { font-size:23px }
 dialog h3 { margin:16px 0 6px }
 dialog .form-card { margin:14px 0 }
 .client-dialog-actions { margin-top:16px; justify-content:flex-end }
-.router-delete-footer { text-align:center }
+.router-delete-footer { margin-top:var(--gap); text-align:center }
 label,legend { display:block; font-weight:600; margin-top:14px }
 fieldset { padding:0; border:0 }
 legend { font-size:17px; font-weight:700; padding:18px 0 0 }

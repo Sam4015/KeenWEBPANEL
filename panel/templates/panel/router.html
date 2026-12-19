@@ -5,9 +5,8 @@
 <div class="client-page"{% if peer %} data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
   <div class="between back-row">
     <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
-    <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название или удалить клиента"><svg><use href="#i-more"/></svg></button>
+    <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название клиента"><svg><use href="#i-edit"/></svg></button>
   </div>
-  {% include "panel/client_menu.html" %}
   <div class="client-layout">
     <section class="card hero">
       <div class="row identity">
@@ -126,5 +125,6 @@
     </details>
     {% endif %}
   </div>
+  {% include "panel/client_menu.html" %}
 </div>
 {% endblock %}
