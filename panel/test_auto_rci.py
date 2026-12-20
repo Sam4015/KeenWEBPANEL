@@ -44,9 +44,37 @@ class AutoRCITests(TestCase):
         self.peer.handshake = self.peer.checked_at = timezone.now()
         self.peer.save()
 
-    def test_unified_entry_creates_one_download_then_verified_autologin(self):
+    def test_creation_defaults_and_https_only_retry(self):
+        page = self.client.get("/routers/?open=1", secure=True)
+        self.assertContains(page, 'id="new_wg_http" autocomplete="off" checked')
+        self.assertNotContains(page, 'id="new_wg_address"')
+        self.assertNotContains(page, 'name="wg_lan"')
+        invalid = self.client.post("/routers/add/", {**self.data, "wg_start": "managed", "name": ""}, secure=True)
+        self.assertNotContains(invalid, 'id="new_wg_http" autocomplete="off" checked')
         self.create(wg_start="managed")
+        self.assertFalse(self.peer.rci.wg_auto_http)
+
+    def test_new_client_automatic_http_login_stays_on_vpn_ip(self):
+        self.create(wg_start="managed", wg_http="on")
+        self.online()
+        with tls_router(plain=True) as server:
+            server.unreachable = {(self.peer.ip, 443)}
+            call_command("wg_check")
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443), (self.peer.ip, 80)})
+        connection = Connection.objects.get()
+        self.assertEqual((connection.status, connection.endpoint), ("online", f"http://{self.peer.ip}:80"))
+        self.assertTrue(connection.wg_peer.firewall_http)
+        self.assertTrue(connection.wg_peer.wan_http_only)
+        result = self.client.post(self.path + "wg/open-router/", secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+        self.assertContains(result, 'name="ticket"')
+        self.assertEqual(self.peer.apps.get().login_mode, "router_auto")
+
+    def test_unified_entry_creates_one_download_then_verified_autologin(self):
+        self.create(wg_start="managed", wg_http="on")
         self.assertTrue(self.peer.firewall_enabled)
+        self.assertTrue(self.peer.wan_guard and self.peer.wan_http_only)
+        self.assertTrue(self.peer.rci.wg_auto_http)
+        self.assertIsNone(self.peer.rci.wg_auto_lan)
         self.assertTrue(self.peer.rci.wg_quick_login)
         first = self.client.get(self.response.url, secure=True)
         self.assertContains(first, "data-download-now", count=1)
@@ -135,7 +163,7 @@ class AutoRCITests(TestCase):
             self.assertEqual(set(server.slots), {self.peer.ip})
 
     def test_no_http_prompt_on_tls_failure_or_wrong_password(self):
-        self.create(wg_start="managed")
+        self.create(wg_start="managed", wg_http="on")
         self.online()
         with tls_router() as server:
             with patch("panel.wg_transport.fingerprint", side_effect=ssl.SSLCertVerificationError()):
@@ -311,6 +339,10 @@ class AutoRCITests(TestCase):
             self.assertEqual(server.requests, [("/auth", None)])
             self.assertNotIn("secret-content", c.diagnostic_message)
             self.assertIn("403/0x1210", c.diagnostic_message)
+            card = self.client.get(self.path, secure=True)
+            self.assertContains(card, "Роутер запретил HTTP через туннель")
+            self.assertNotContains(card, "Разрешить HTTP внутри WireGuard")
+            self.assertContains(card, "Другие настройки доступа")
             self.assertLessEqual(len(c.diagnostic_message), Connection._meta.get_field("diagnostic_message").max_length)
             page = self.client.get(self.access, secure=True)
             data = dict(access="local", binding=page.context["local_binding"], wg_lan="192.168.1.1", wg_http="on")

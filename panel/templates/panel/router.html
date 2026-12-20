@@ -52,7 +52,7 @@
       {% elif peer and wg_connection.status == "unknown" and live.tunnel == "online" %}
         <div class="wg-guide" role="status">Туннель подключён. Ждём проверки управления…</div>
       {% elif guide %}
-        {% include "panel/wg_guide.html" %}
+        {% include "panel/wg_guide.html" with on_card=True %}
       {% elif peer and wg_connection.endpoint|slice:":7" == "http://" and wg_connection.status == "offline" %}
         <a class="primary wide" href="{% url 'wg_access' router.pk %}">Перейти на HTTPS</a>
       {% elif peer and wg_connection.status == "offline" %}
@@ -74,7 +74,7 @@
       {% if wg_connection.status == "online" %}
         <small class="centered">Управление · {% if wg_connection.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %} через WireGuard · IP туннеля {{ peer.ip }}{% if routes.0.app.login_mode == "router_auto" %} · Автовход включён{% elif routes.0.app %} · Вход вручную{% endif %}</small>
       {% elif guide and routes %}
-        {% include "panel/wg_guide.html" %}
+        {% include "panel/wg_guide.html" with on_card=True %}
       {% endif %}
       {% if pairing %}
         {% if setup_wg %}

@@ -100,7 +100,7 @@ def serialized(view):
     return locked
 
 
-def firewall(request, router, enable):
+def firewall(request, router, enable, *, add_http_guard=False):
     peer = get_object_or_404(WireGuardPeer, router=router)
     if peer.deleting:
         return redirect("router", pk=router.pk)
@@ -112,12 +112,21 @@ def firewall(request, router, enable):
         if not peer.firewall_enabled and peer.permits.exists():
             messages.error(request, "Дождитесь завершения отзыва предыдущих правил.")
             return redirect("router", pk=router.pk)
+    fields = ["firewall_enabled", "firewall_checked_at", "firewall_message"]
+    if add_http_guard:
+        # Older managed tunnels can opt in, but never downgrade an existing WAN policy.
+        if not peer.firewall_enabled or peer.wan_guard or peer.wan_denies.exists():
+            return HttpResponseBadRequest("Настройки изменились. Обновите карточку клиента.")
+        peer.wan_guard = peer.wan_http_only = True
+        fields.extend(["wan_guard", "wan_http_only"])
     peer.firewall_enabled = enable
     peer.firewall_checked_at = None
     peer.firewall_message = ("Ожидается фоновая проверка." if enable else
                              "Ожидается отзыв разрешений." if peer.permits.exists() else "Управляемых правил нет.")
-    peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
+    peer.save(update_fields=fields)
     request.wg_rules_peer = peer.pk
+    if add_http_guard:
+        return redirect(reverse("router", args=[router.pk]) + "?setup=wg#wg-firewall")
     return redirect("router", pk=router.pk)
 
 
@@ -128,13 +137,15 @@ def firewall(request, router, enable):
 @serialized
 def action(request, pk, operation):
     router = get_object_or_404(Router, owner=request.user, pk=pk)
-    if (operation in {"disable", "delete", "rotate", "firewall-on", "firewall-off"}
+    if (operation in {"disable", "delete", "rotate", "firewall-on", "firewall-off", "guard-http"}
             and request.POST.get("confirm") != operation):
         return HttpResponseBadRequest("Подтвердите действие.")
     if operation == "open-router":
         return open_router(request, get_object_or_404(WireGuardPeer, router=router))
     if operation in {"firewall-on", "firewall-off"}:
         return firewall(request, router, operation == "firewall-on")
+    if operation == "guard-http":
+        return firewall(request, router, True, add_http_guard=True)
     try:
         if operation == "reuse-rci":
             if not request.POST.get("rci_source"):

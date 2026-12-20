@@ -83,6 +83,7 @@ class WireGuardPeer(models.Model):
     firewall_enabled = models.BooleanField(default=False)
     # Legacy peers never acquire WAN write permissions during an upgrade.
     wan_guard = models.BooleanField(default=False, editable=False)
+    wan_http_only = models.BooleanField(default=False, editable=False)
     firewall_message = models.CharField(max_length=500, blank=True)
     firewall_checked_at = models.DateTimeField(null=True)
     handshake = models.DateTimeField(null=True)

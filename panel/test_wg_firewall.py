@@ -279,6 +279,8 @@ class FirewallTests(TestCase):
         self.peer.refresh_from_db()
         self.assertTrue(self.peer.firewall_http)
         self.assertEqual(self.peer.rci.endpoint, f"http://{VPN}:80")
+        self.rci.refresh_from_db()
+        self.guarded(http_only=True)
         # No proxy, hostname lookup or TLS fallback. Replace only the final dial.
         with patch("socket.getfqdn", return_value="localhost"), ThreadingHTTPServer(("127.0.0.1",0), Keenetic) as server:
             seen = []
@@ -291,7 +293,8 @@ class FirewallTests(TestCase):
             try:
                 with patch("panel.wg_transport.device_socket",return_value=None) as dial:
                     dial.side_effect = lambda ip: Dial()
-                    self.sync()
+                    self.assertIn("Запрет HTTP подтверждён", self.sync())
+                    self.assertEqual(self.peer.wan_denies.get().port, 80)
                     self.assertTrue(self.peer.permits.get().attached)
                     self.toggle(False)
                     self.sync()
@@ -331,8 +334,9 @@ class FirewallTests(TestCase):
             call_command("wg_check")
             self.assertFalse(self.peer.permits.exists())
 
-    def guarded(self, device="PPPoE0"):
+    def guarded(self, device="PPPoE0", *, http_only=False):
         self.peer.wan_guard = True
+        self.peer.wan_http_only = http_only
         self.peer.checked_at = self.peer.handshake = timezone.now()
         self.peer.save()
         self.rci.status = "online"
@@ -341,6 +345,68 @@ class FirewallTests(TestCase):
                              "state": "up", "security-level": "public", "connected": True})
         self.config[device] = {"ip": {"access-group": []}}
         self.toggle()
+
+    def test_http_only_preserves_https_and_updates_wan_lease(self):
+        self.guarded(http_only=True)
+        self.ip_config["http"]["port"] = "8080"
+        self.redirects = [{"protocol": "tcp", "port": 443}]
+        self.app(443, "https", address="")
+        self.assertIn("Запрет HTTP подтверждён", self.sync())
+        self.assertEqual(self.peer.permits.get().port, 443)
+        self.assertEqual(self.peer.wan_denies.get().port, 8080)
+        self.commands.clear()
+        self.assertIn("TCP 8080", self.sync())
+        self.assertFalse(self.commands)
+        self.devices[-1]["address"] = "203.0.113.42"
+        self.assertIn("TCP 8080", self.sync())
+        self.assertEqual(self.peer.wan_denies.get().destination, "203.0.113.42")
+        self.assertEqual(len(self.commands), 4)
+        self.toggle(False)
+        self.sync()
+        self.assertFalse(self.peer.permits.exists())
+        self.assertEqual([r["destination-port"] for r in self.rows[1:]], ["8080"])
+
+    def test_http_only_validates_both_ports_and_preserves_manual_rules(self):
+        self.guarded(http_only=True)
+        for port, tls_port in ((80, 8443), (443, 443), (8080, 0)):
+            self.ip_config["http"] = {"port": port, "ssl": {"port": tls_port}}
+            self.assertIn("не подтверждена", self.sync())
+        self.ip_config["http"] = {"port": 80, "ssl": {"port": 443}}
+        self.redirects = [{"protocol": "tcp", "port": 80}]
+        self.assertIn("переадресации", self.sync())
+        self.redirects = []
+        self.config["PPPoE0"]["ip"]["access-group"].append(dict(GROUP))
+        self.assertIn("другие входящие", self.sync())
+        self.assertFalse(self.commands)
+
+    def test_legacy_managed_tunnel_can_opt_in_once_without_reissue(self):
+        self.guarded()
+        self.peer.wan_guard = False
+        self.peer.save()
+        self.sync()
+        self.assertFalse(self.commands)
+        card = self.path.split("wg/")[0] + "?setup=wg"
+        self.assertContains(self.client.get(card, secure=True), "Закрыть HTTP из интернета")
+        url = self.path + "guard-http/"
+        self.assertEqual(self.client.post(url, secure=True).status_code, 400)
+        response = self.client.post(url, {"confirm": "guard-http"}, secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("Запрет HTTP подтверждён", self.sync())
+        self.assertEqual(self.peer.public, KEY)
+        self.assertEqual(self.peer.wan_denies.get().port, 80)
+        self.assertNotContains(self.client.get(card, secure=True), "Закрыть HTTP из интернета")
+        self.assertEqual(self.client.post(url, {"confirm": "guard-http"}, secure=True).status_code, 400)
+
+    def test_opt_in_cannot_weaken_dual_guard_or_enable_firewall(self):
+        self.guarded()
+        url = self.path + "guard-http/"
+        self.assertEqual(self.client.post(url, {"confirm": "guard-http"}, secure=True).status_code, 400)
+        self.assertIn("TCP 80, 443", self.sync())
+        self.assertFalse(self.peer.wan_http_only)
+        self.toggle(False)
+        self.assertEqual(self.client.post(url, {"confirm": "guard-http"}, secure=True).status_code, 400)
+        self.peer.refresh_from_db()
+        self.assertFalse(self.peer.firewall_enabled)
 
     def test_wan_without_apps_and_rerun_after_disconnect(self):
         self.guarded()

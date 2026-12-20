@@ -3,13 +3,9 @@
   <fieldset data-wg-credentials>
     <label for="{{ login.wg_password.id_for_label }}">Пароль от роутера</label>
     {{ login.wg_password }}{{ login.wg_password.errors }}
-    <details class="wg-username"{% if login.wg_username.errors %} open{% endif %}>
-      <summary>Логин <b data-login-name>{{ login.wg_username.value|default:"admin" }}</b> · Изменить</summary>
-      {{ login.wg_username.label_tag }}{{ login.wg_username }}{{ login.wg_username.errors }}
-    </details>
   </fieldset>
-  <details class="wg-more"{% if wg_start == 'tunnel' or wg_start == 'login' or choices.errors %} open{% endif %}>
-    <summary>Дополнительно</summary>
+  <details class="wg-more"{% if wg_start == 'tunnel' or wg_start == 'login' or choices.errors or login.wg_username.errors %} open{% endif %}>
+    <summary>Дополнительно <span data-login-summary>· Логин <b data-login-name>{{ login.wg_username.value|default:"admin" }}</b></span></summary>
     <label>Что настроить
       <select data-setup-mode autocomplete="off">
         <option value="managed">Автовход и правила</option>
@@ -18,15 +14,17 @@
       </select>
     </label>
     <fieldset data-wg-manual>
-      <details class="local-access"{% if choices.errors %} open{% endif %}>
-        <summary>Адрес и протокол вручную</summary>
-        {% include "panel/ip_choices.html" %}
-      </details>
+      {{ login.wg_username.label_tag }}{{ login.wg_username }}{{ login.wg_username.errors }}
+      <label class="app-toggle">
+        <input type="checkbox" name="wg_http" id="{{ choices.wg_http.id_for_label }}" autocomplete="off"{% if not choices.is_bound or choices.wg_http.value %} checked{% endif %}>
+        <span>Если HTTPS недоступен, пробовать HTTP только внутри WireGuard</span>
+      </label>
+      {{ choices.errors }}
     </fieldset>
     {% if new_client %}<button type="button" class="text-btn" data-to-https>Подключить по HTTPS без WireGuard</button>{% endif %}
   </details>
-  <small data-login-notice>Панель зашифрует пароль и сохранит его для управления и автовхода в Keenetic.</small>
-  <small data-rule-notice>Панель разрешит хабу доступ к приложениям и попробует закрыть вход по внешнему IPv4. Проверьте запасной вход. Запреты сохранятся при удалении клиента.</small>
+  <small data-login-notice>Пароль зашифруем для автовхода. <span data-access-summary>Сначала проверим HTTPS. Запасной вариант — HTTP внутри WireGuard.</span></small>
+  <small data-rule-notice>Настроим доступ к приложениям и попробуем закрыть только HTTP из интернета (IPv4). Запрет останется после удаления клиента.</small>
   <small data-tunnel-only hidden>Создадим только WireGuard. Управление можно подключить позже в карточке.</small>
   <button type="submit" class="primary wide" name="wg_start" value="managed" data-allow-rules>Создать и скачать конфиг <svg aria-hidden="true"><use href="#i-down"/></svg></button>
 </fieldset>

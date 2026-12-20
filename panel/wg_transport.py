@@ -172,6 +172,8 @@ SNI_MESSAGES = (SNI_REQUIRED, SNI_HTTP_DENIED, "Keenetic требует имя �
 
 TLS_REFUSED = "Роутер отклонил соединение на порту 443. Проверьте порт HTTPS в службах управления."
 TLS_TIMEOUT = "Истекло время ожидания HTTPS на порту 443. Проверьте маршрут и правила WireGuard."
+HTTP_DENIED = "Роутер запретил HTTP через WireGuard (403/0x1210). Проверьте «Пользователи и доступ» и настройки HTTPS."
+HTTP_UNAVAILABLE = "HTTPS недоступен. Роутер не подтвердил возможность входа по HTTP. Проверьте доступ из туннеля."
 
 
 def tls_diagnostic(error):
@@ -281,9 +283,7 @@ def http_challenge(peer, lan):
         with error:
             headers = error.headers or {}
             if security_level_denied(error):
-                raise HTTPPolicyDenied(
-                    "Роутер запретил HTTP через WireGuard (403/0x1210). Проверьте «Пользователи и доступ» и настройки HTTPS."
-                ) from None
+                raise HTTPPolicyDenied(HTTP_DENIED) from None
             if error.code == 429:
                 raise HubError("Слишком много запросов (HTTP 429). Повторите проверку позже.") from None
             return error.code == 401 and (
@@ -328,8 +328,7 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
                     raise HTTPPolicyDenied(SNI_HTTP_DENIED) from None
                 raise denied
             if tls_diagnostic(first) != SNI_REQUIRED:
-                raise HTTPUnavailable("HTTPS недоступен. Роутер не подтвердил возможность входа по HTTP. "
-                                      "Проверьте доступ из туннеля.") from None
+                raise HTTPUnavailable(HTTP_UNAVAILABLE) from None
         raise first
 
 

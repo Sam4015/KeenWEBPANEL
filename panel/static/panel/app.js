@@ -131,12 +131,16 @@ document.querySelectorAll("[data-wg-intro]").forEach(intro => {
   const form = intro.closest("form");
   const mode = intro.querySelector("[data-setup-mode]");
   const submit = intro.querySelector("[data-allow-rules]");
-  const {wg_username: login, wg_password: password} = form.elements;
+  const {wg_username: login, wg_password: password, wg_http: http} = form.elements;
+  const summary = intro.querySelector("[data-access-summary]");
+  const automatic = summary.textContent;
   function sync() {
     const tunnel = mode.value === "tunnel";
     for (const fields of intro.querySelectorAll("[data-wg-credentials], [data-wg-manual]")) {
       fields.hidden = fields.disabled = tunnel;
     }
+    intro.querySelector("[data-login-summary]").hidden = tunnel;
+    summary.textContent = http.checked ? automatic : "Для входа используем только HTTPS через WireGuard.";
     intro.querySelector("[data-login-notice]").hidden = tunnel;
     intro.querySelector("[data-rule-notice]").hidden = mode.value !== "managed";
     intro.querySelector("[data-tunnel-only]").hidden = !tunnel;
@@ -145,6 +149,7 @@ document.querySelectorAll("[data-wg-intro]").forEach(intro => {
     login.required = password.required = !tunnel;
   }
   mode.addEventListener("change", sync);
+  http.addEventListener("change", sync);
   login.addEventListener("input", sync);
   login.addEventListener("invalid", () => { login.closest("details").open = true; });
   form.addEventListener("reset", () => setTimeout(sync, 0));

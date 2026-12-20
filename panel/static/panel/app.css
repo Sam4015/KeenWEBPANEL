@@ -374,13 +374,13 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 /* WireGuard onboarding */
 [data-wg-intro] fieldset,[data-https-fields] { min-width:0 }
 [data-wg-intro]>small,[data-vpn-label] { margin-top:8px }
-.wg-username>summary { color:var(--blue); font-size:13px; padding-block:10px 6px }
+.wg-more [data-login-summary] { color:var(--blue); overflow-wrap:anywhere; font-weight:400 }
 .wg-more { margin:8px 0 12px; border-block:1px solid var(--line) }
 .wg-more>summary { font-size:14px; font-weight:600 }
 .wg-more[open] { padding-bottom:12px }
 .wg-more label { margin-top:0 }
 .get-started { margin-top:14px }
-.wg-more .local-access,.wg-more button,[data-to-wg] { margin-top:12px }
+.wg-more [data-wg-manual],.wg-more .app-toggle,.wg-more button,[data-to-wg] { margin-top:12px }
 .wg-guide { padding:14px; border-radius:14px; background:var(--tint); margin:12px 0 }
 .wg-guide :is(form,small,a,details) { margin-top:8px }
 .wg-guide button { white-space:normal; height:auto }

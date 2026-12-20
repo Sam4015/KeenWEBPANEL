@@ -27,7 +27,7 @@ def _port(value):
     return int(value)
 
 
-def _ports(http, endpoint):
+def _ports(http, endpoint, *, http_only):
     if not isinstance(http, dict) or not {"port", "ssl", "security-level"}.intersection(http):
         raise FirewallError(PORTS)
     ssl = http.get("ssl", {})
@@ -36,7 +36,8 @@ def _ports(http, endpoint):
     ports = {"http": _port(http.get("port", 80)), "https": _port(ssl.get("port", 443))}
     if ports[endpoint.scheme] != endpoint.port or ports["http"] == ports["https"]:
         raise FirewallError(PORTS)
-    return set(ports.values())
+    # RCI itself can use HTTPS even when only HTTP should be filtered on WAN.
+    return {ports["http"]} if http_only else set(ports.values())
 
 
 def _uplinks(records):
@@ -95,7 +96,7 @@ def plan(api):
     ip = api.request("show/rc/ip")
     if not isinstance(ip, dict):
         raise FirewallError(PORTS)
-    ports = _ports(ip.get("http"), router_endpoint(api.peer))
+    ports = _ports(ip.get("http"), router_endpoint(api.peer), http_only=api.peer.wan_http_only)
     _check_redirects(ip.get("static", []), ports)
     _check_redirects(api.request("show/upnp/redirect"), ports)
     return {(name, address, port) for name, address in uplinks.items() for port in ports}
@@ -110,6 +111,7 @@ def _verify(api, desired):
     if not WireGuardPeer.objects.filter(
             pk=peer.pk, public=peer.public, router__wireguardlease__ip=peer.ip,
             enabled=True, registered=True, deleting=False, firewall_enabled=True, wan_guard=True,
+            wan_http_only=peer.wan_http_only,
             rci__pk=peer.rci.pk, rci__endpoint=peer.rci.endpoint, rci__status="online").exists():
         raise FirewallError(CHANGED)
 
@@ -149,4 +151,7 @@ def protect(api):
             retire(api, existing[key])
             _verify(api, desired)
     ports = ", ".join(str(p) for p in sorted({p for _, _, p in desired}))
+    if peer.wan_http_only:
+        return (f"Запрет HTTP подтверждён на {', '.join(sorted(active))}, TCP {ports}. "
+                "Доступ по HTTPS панель не проверяла.")
     return f"Правила запрета подтверждены для текущего IPv4 на {', '.join(sorted(active))}, TCP {ports}."

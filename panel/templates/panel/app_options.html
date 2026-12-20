@@ -6,7 +6,7 @@
   <small data-full-time>{% if app.checked_at %}Проверено {{ app.checked_at|date:"d.m.Y H:i:s" }}{% endif %}</small>
   <div class="wg-actions">
     <a class="secondary" href="{% url 'wg_app_edit' router.pk app.pk %}">Изменить</a>
-    <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return confirm('Удалить приложение и закрыть доступ?')">
+    <form method="post" action="{% url 'wg_app_action' router.pk app.pk 'delete' %}" onsubmit="return window.confirm('Удалить приложение и закрыть доступ?')">
       {% csrf_token %}<button class="danger-button" name="confirm" value="delete">Удалить</button>
     </form>
   </div>

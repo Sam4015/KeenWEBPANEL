@@ -3,7 +3,8 @@
     <strong>Роутер запретил HTTP через туннель</strong>
     <small>Проверьте «Пользователи и доступ» и правила на интерфейсе WireGuard. Не открывайте HTTP из интернета.</small>
   {% elif guide.tried_http %}
-    <strong>Проверим другой адрес через WireGuard</strong>
+    <strong>Не удалось подключиться по IP туннеля</strong>
+    <small>Проверьте порты управления и разрешения на интерфейсе WireGuard.</small>
   {% else %}
     <strong>{% if guide.sni %}Для HTTPS нужно имя сертификата{% else %}HTTPS по IP туннеля недоступен{% endif %}</strong>
     <small>Можно проверить HTTP по адресу {{ peer.ip }}. Трафик останется в зашифрованном туннеле. При успешном входе панель запомнит этот способ.</small>
@@ -13,7 +14,7 @@
       <button class="primary wide" name="wg_http" value="on">Разрешить HTTP внутри WireGuard</button>
     </form>
   {% endif %}
-  {% if guide.tried_http %}
+  {% if guide.tried_http and not on_card %}
     <form method="post" action="{% url 'wg_access' router.pk %}">{% csrf_token %}
       <input type="hidden" name="binding" value="{{ guide.binding }}">
       <input type="hidden" name="access" value="local">
@@ -32,7 +33,7 @@
       </form>
     </details>
   {% endif %}
-  {% if not guide.tried_http %}
+  {% if not guide.tried_http or on_card %}
     <a class="secondary wide" href="{% url 'wg_access' router.pk %}">{% if guide.sni %}Указать имя сертификата{% else %}Другие настройки доступа{% endif %}</a>
   {% endif %}
 </div>
