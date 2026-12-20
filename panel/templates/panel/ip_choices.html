@@ -1,5 +1,5 @@
 <div data-ip-choices>
-  {% if not creating %}{{ choices.wg_address.as_field_group }}{% endif %}
+  {{ choices.wg_address.as_field_group }}
   <small data-auto-info>Сначала проверим HTTPS по IP WireGuard. Если он недоступен, попробуем разрешённые ниже варианты.</small>
   {% if choices.lan %}
     <label class="app-toggle" data-auto-lan>
@@ -12,10 +12,4 @@
     <label class="app-toggle">{{ choices.wg_http }}<span>{{ choices.wg_http.label }}<small>Только если HTTPS недоступен.</small></span></label>
     {{ choices.wg_http.errors }}
   </div>
-  {% if creating %}
-    <details{% if choices.errors or choices.wg_address.value %} open{% endif %}>
-      <summary>Адрес и протокол вручную</summary>
-      {{ choices.wg_address.as_field_group }}
-    </details>
-  {% endif %}
 </div>

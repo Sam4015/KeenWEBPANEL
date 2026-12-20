@@ -6,6 +6,8 @@ from django.db import models
 from django.db.models import Q
 from django.utils import timezone
 
+from . import wg_config
+
 
 DOMAIN_RE = re.compile(
     r"(?=^.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
@@ -35,6 +37,10 @@ class Router(models.Model):
     name = models.CharField("Название", max_length=100)
     model = models.CharField("Модель", max_length=100, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
+
+    @property
+    def wg_filename(self):
+        return wg_config.filename(self.name, self.pk)
 
     def __str__(self):
         return self.name
@@ -217,6 +223,8 @@ class Connection(models.Model):
     # First contact only. Never infer consent from an existing management profile.
     wg_auto_lan = models.GenericIPAddressField(protocol="IPv4", null=True, blank=True, editable=False)
     wg_auto_http = models.BooleanField(default=False, editable=False)
+    # First browser launch only. Existing profiles never opt in retrospectively.
+    wg_quick_login = models.BooleanField(default=False, editable=False)
     name = models.CharField("Название подключения", max_length=100)
     method = models.CharField("Способ", max_length=10, choices=Method.choices)
     endpoint = models.URLField("Адрес интерфейса Keenetic", max_length=300)

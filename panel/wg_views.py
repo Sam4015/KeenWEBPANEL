@@ -14,6 +14,7 @@ from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_POST
@@ -25,7 +26,7 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
 from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
-from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_MESSAGES, app_target, auto_endpoint,
+from .wg_transport import (DEVICE_NAME, HTTPPolicyDenied, HTTPUnavailable, ROUTER_MODES, SNI_MESSAGES, app_target, auto_endpoint,
                            choose_access, initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
                            tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
@@ -145,11 +146,11 @@ def action(request, pk, operation):
             messages.success(request, "Данные HTTPS RCI сохранены. Фоновая проверка обычно занимает до двух минут.")
             return redirect("router", pk=pk)
         if operation == "create":
-            login = wg_setup.RouterLogin(request.POST) if request.POST.get("wg_password") else None
-            local = wg_setup.LocalAccess(request.POST) if login else None
+            login, local = wg_setup.creation_forms(request.POST)
             if login and (not login.is_valid() or not local.is_valid()):
                 raise HubError("Проверьте логин, пароль и разрешение на использование HTTP.")
             synchronize(router, operation, **wg_setup.creation_options(request.POST, login=login, local=local))
+            wg_setup.schedule_download(request, router)
             messages.success(request, "WireGuard создан. Скачайте конфигурацию и импортируйте её на роутер.")
             return redirect(reverse("router", args=[pk]) + "?setup=wg#channels")
         elif operation in {"download", "refresh"}:
@@ -162,7 +163,7 @@ def action(request, pk, operation):
             if operation == "download":
                 peer = get_object_or_404(WireGuardPeer, router=router)
                 response = HttpResponse(client_config(peer, public), content_type="application/octet-stream")
-                response["Content-Disposition"] = f'attachment; filename="keen-{pk}.conf"'
+                response["Content-Disposition"] = content_disposition_header(True, router.wg_filename)
                 return response
         else:
             synchronize(router, operation)
@@ -254,6 +255,8 @@ def access(request, pk):
         context["domain_form"] = CertificateNameForm(
             request.POST if named else None, initial={"hostname": suggested_hostname(peer)})
         context["need_domain"] = named or current.diagnostic_message in SNI_MESSAGES
+        if context["need_domain"] and not local:
+            context["local_open"] = False
         context["replace_login"] = action == "domain_login"
         if context["need_domain"]:
             context["local_router"] = lan_address(peer.ip)
@@ -283,11 +286,12 @@ def access(request, pk):
             return HttpResponseBadRequest("Сертификат изменился. Повторите проверку.")
         with transaction.atomic():
             revoke_shortcuts(peer)
+            current.wg_quick_login = False
             current.wg_tls_pin = candidate
             current.checked_at = None
             current.status = "unknown"
             current.diagnostic_message = ""
-            current.save(update_fields=["wg_tls_pin", "checked_at", "status", "diagnostic_message"])
+            current.save(update_fields=["wg_quick_login", "wg_tls_pin", "checked_at", "status", "diagnostic_message"])
     else:
         if local and not context["local_form"].is_valid():
             return show()
@@ -329,6 +333,13 @@ def access(request, pk):
                 fields = read_status(test, timeout=3)
                 ok = test.status == Connection.Status.ONLINE
                 detail = test.diagnostic_message or "Проверьте доступ к HTTPS и данные входа."
+            except HTTPUnavailable as error:
+                ok, detail = False, str(error)
+                guide = wg_setup.guided_access(peer, current)
+                if guide and local and not request.POST.get("wg_lan"):
+                    guide.update(tried_http=True, denied=isinstance(error, HTTPPolicyDenied))
+                    if guide["denied"] or guide["lan"]:
+                        context.update(guide=guide, local_open=False)
             except HubError as error:
                 ok, detail = False, str(error)
             except InvalidToken:
@@ -343,6 +354,10 @@ def access(request, pk):
                 if detail in SNI_MESSAGES:
                     context["need_domain"] = True
                     context["local_router"] = lan_address(peer.ip)
+                    if local and request.POST.get("wg_http") and not request.POST.get("wg_lan"):
+                        guide = wg_setup.guided_access(peer, current)
+                        if guide and guide["lan"]:
+                            context["guide"] = dict(guide, tried_http=True)
                     if local and profile["endpoint"].startswith("https://"):
                         context["local_open"] = False
                 messages.error(request, f"{detail} Старые настройки сохранены.")
@@ -373,6 +388,8 @@ def access(request, pk):
             peer.save(update_fields=["firewall_http"])
             profile.update(status="unknown", checked_at=None, diagnostic_message="",
                            wg_auto_lan=None, wg_auto_http=False)
+            if action in ("password", "domain_login"):
+                profile["wg_quick_login"] = False
             if verify:
                 profile.update(fields)
             Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
@@ -445,7 +462,7 @@ def rci(request, pk):
                 messages.info(request, "Данные управления обновлены. Включите автовход заново в настройках приложения Keenetic.")
             revoke_shortcuts(peer)
             Connection.objects.update_or_create(wg_peer=peer, defaults={
-                "wg_tls_pin": "", "wg_auto_lan": None, "wg_auto_http": False,
+                "wg_tls_pin": "", "wg_quick_login": False, "wg_auto_lan": None, "wg_auto_http": False,
                 "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
                 "auth_method": data["auth_method"], "username": data["username"],
                 "password": "fernet$" + encrypt_secret(data["password"]),
@@ -477,7 +494,8 @@ class RouterShortcutForm(forms.ModelForm):
         self.endpoint = router_endpoint(app.peer)
         self.lan = router_lan(app.peer, self.endpoint) if self.endpoint else ""
         self.can_login = router_autologin(app.peer)
-        self.initial["auto"] = app.login_mode == LocalApp.LoginMode.ROUTER_AUTO
+        self.initial["auto"] = (app.login_mode == LocalApp.LoginMode.ROUTER_AUTO or
+                                (not app.pk and self.can_login and app.peer.rci.wg_quick_login))
         if not app.pk:
             self.initial["name"] = "Keenetic"
 
@@ -646,6 +664,8 @@ def app_edit(request, pk, app_pk=None):
                 app.status, app.checked_at = "unknown", None
                 app.check_started_at, app.check_message = None, ""
                 form.save()
+                if preset == "keenetic":
+                    Connection.objects.filter(wg_peer=peer).update(wg_quick_login=False)
                 apps_changed(request, peer, app.pk)
             return redirect("router", pk=pk)
         except IntegrityError:
@@ -701,8 +721,9 @@ def quick_router(peer):
     lan = router_lan(peer, endpoint)
     if peer.apps.filter(lan_ip=lan, scheme=endpoint.scheme, port=endpoint.port).exists():
         return None
+    auto = peer.rci.wg_quick_login and router_autologin(peer)
     return LocalApp(peer=peer, name="Keenetic", lan_ip=lan, scheme=endpoint.scheme, port=endpoint.port,
-                    login_mode=LocalApp.LoginMode.ROUTER)
+                    login_mode=LocalApp.LoginMode.ROUTER_AUTO if auto else LocalApp.LoginMode.ROUTER)
 
 
 def open_router(request, peer):
@@ -721,6 +742,7 @@ def open_app(request, app):
         try:
             with transaction.atomic():
                 app.save(force_insert=True)
+                Connection.objects.filter(wg_peer=app.peer).update(wg_quick_login=False)
                 apps_changed(request, app.peer, app.pk)
         except IntegrityError:
             return HttpResponseBadRequest("Этот адрес уже добавлен. Обновите карточку.")

@@ -170,6 +170,10 @@ SNI_HTTP_DENIED = "HTTPS требует имя сертификата (SNI). Р�
 SNI_MESSAGES = (SNI_REQUIRED, SNI_HTTP_DENIED, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
 
 
+TLS_REFUSED = "Роутер отклонил соединение на порту 443. Проверьте порт HTTPS в службах управления."
+TLS_TIMEOUT = "Истекло время ожидания HTTPS на порту 443. Проверьте маршрут и правила WireGuard."
+
+
 def tls_diagnostic(error):
     # Only fixed, safe descriptions may reach the UI. Never echo a router response.
     if isinstance(error, ssl.SSLCertVerificationError):
@@ -179,9 +183,9 @@ def tls_diagnostic(error):
             return SNI_REQUIRED
         return "Порт 443 ответил, но не удалось установить TLS. Проверьте настройки HTTPS на роутере."
     if isinstance(error, ConnectionRefusedError):
-        return "Роутер отклонил соединение на порту 443. Проверьте порт HTTPS в службах управления."
+        return TLS_REFUSED
     if isinstance(error, TimeoutError):
-        return "Истекло время ожидания HTTPS на порту 443. Проверьте маршрут и правила WireGuard."
+        return TLS_TIMEOUT
     return "Не удалось получить сертификат через WireGuard. Проверьте доступ к HTTPS на порту 443."
 
 
@@ -258,7 +262,11 @@ def security_level_denied(error):
     return error.code == 403 and detail.partition(",")[0].strip().lower() == "0x1210"
 
 
-class HTTPPolicyDenied(HubError):
+class HTTPUnavailable(HubError):
+    """No compatible login challenge on an approved HTTP destination."""
+
+
+class HTTPPolicyDenied(HTTPUnavailable):
     """The router answered /auth but did not permit HTTP on this interface."""
 
 
@@ -320,8 +328,8 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
                     raise HTTPPolicyDenied(SNI_HTTP_DENIED) from None
                 raise denied
             if tls_diagnostic(first) != SNI_REQUIRED:
-                raise HubError("HTTPS недоступен. Роутер не подтвердил возможность входа по HTTP. "
-                               "Проверьте доступ из туннеля.") from None
+                raise HTTPUnavailable("HTTPS недоступен. Роутер не подтвердил возможность входа по HTTP. "
+                                      "Проверьте доступ из туннеля.") from None
         raise first
 
 

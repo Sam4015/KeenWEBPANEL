@@ -2,7 +2,7 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block crumb %}Карточка клиента{% endblock %}
 {% block content %}
-<div class="client-page" data-router-card {% if wg_connection and wg_connection.status != "online" %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}">
+<div class="client-page" data-router-card {% if wg_connection %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" data-tunnel-state="{{ live.tunnel }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}">
   <div class="between back-row">
     <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
     <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название клиента"><svg><use href="#i-edit"/></svg></button>
@@ -14,18 +14,26 @@
         <div class="grow"><h1>{{ client_title }}</h1><small>{{ device_model|default:"Модель пока неизвестна" }}</small></div>
         <span class="badge {{ status }}" data-live-client><i></i><span>{% if status == 'unknown' %}Нет данных{% else %}{{ status_label }}{% endif %}</span></span>
       </div>
+      {% if not peer or firmware or uptime %}
       <div class="metrics">
         <div><small>KeeneticOS</small><strong>{{ firmware.firmware|default:"—" }}</strong>{% if firmware and not firmware.firmware_current %}<small>Последняя известная · {{ firmware.firmware_at|date:"d.m H:i" }}</small>{% endif %}</div>
         <div><small>Без перезагрузки</small><strong>{{ uptime.uptime_display|default:"—" }}</strong>{% if uptime and uptime.status != "online" %}<small>{{ uptime.diagnostics_at|date:"d.m H:i" }}</small>{% endif %}</div>
       </div>
+      {% endif %}
       {% if updates %}<a class="update" href="#channels" data-open-updates>Доступно обновление KeeneticOS · Подключения ↓</a>{% endif %}
       {% if peer and not peer.handshake and not routes and peer.enabled %}
         <div class="get-started">
           <div data-before-join><strong>Подключите роутер к WireGuard</strong>
-            <p>Импортируйте файл на Keenetic и включите туннель. Панель обнаружит подключение автоматически.</p>
+            <ol class="wg-steps">
+              <li>Откройте на роутере <b>Интернет → Другие подключения</b>.</li>
+              <li>В разделе WireGuard нажмите «Загрузить из файла» и выберите <b>{{ router.wg_filename }}</b>.</li>
+              <li>Включите добавленное подключение.</li>
+            </ol>
+            <div class="wg-guide" role="status">Ждём подключения{% if wg_connection %}<small>После подключения панель сама проверит вход в Keenetic.</small>{% endif %}</div>
           </div>
-          <p data-after-join hidden>Первое подключение подтверждено. {% if not wg_connection %}<a href="#channels">Подключить управление</a>{% else %}<a href="#channels">Проверить состояние WireGuard</a>{% endif %}</p>
+          <p data-after-join hidden>Туннель подключён. {% if not wg_connection %}<a href="{% url 'wg_access' router.pk %}">Подключить управление</a>{% else %}Ждём проверки управления…{% endif %}</p>
           {% include "panel/download.html" %}
+          <small>Если скачивание не началось, нажмите кнопку выше. Храните файл как пароль.</small>
         </div>
       {% elif routes %}
       <div class="split">
@@ -41,8 +49,19 @@
         </select><svg><use href="#i-down"/></svg></label>
         {% else %}<span class="route-label">{{ routes.0.label }}</span>{% endif %}
       </div>
+      {% elif peer and wg_connection.status == "unknown" and live.tunnel == "online" %}
+        <div class="wg-guide" role="status">Туннель подключён. Ждём проверки управления…</div>
+      {% elif guide %}
+        {% include "panel/wg_guide.html" %}
       {% elif peer and wg_connection.endpoint|slice:":7" == "http://" and wg_connection.status == "offline" %}
         <a class="primary wide" href="{% url 'wg_access' router.pk %}">Перейти на HTTPS</a>
+      {% elif peer and wg_connection.status == "offline" %}
+        <div class="wg-guide">
+          {% if live.tunnel == "online" %}<strong>Туннель подключён, управление недоступно</strong>
+          <small>{{ wg_connection.diagnostic_message }}</small>
+          {% else %}Проверьте, включён ли WireGuard на роутере.{% endif %}
+        </div>
+        <a class="primary wide" href="{% url 'wg_access' router.pk %}">{% if '401' in wg_connection.diagnostic_message %}Проверить логин и пароль{% else %}Проверить настройки доступа{% endif %}</a>
       {% elif peer and wg_connection.wg_tls_pin == "pending" %}
         <a class="primary wide" href="{% url 'wg_access' router.pk %}">Проверить настройки доступа</a>
       {% elif peer and wg_connection %}
@@ -51,6 +70,11 @@
         <a class="primary wide" href="{% url 'wg_access' router.pk %}">Подключить управление</a>
       {% else %}
         <a class="primary wide" href="#channels">Настроить доступ</a>
+      {% endif %}
+      {% if wg_connection.status == "online" %}
+        <small class="centered">Управление · {% if wg_connection.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %} через WireGuard · IP туннеля {{ peer.ip }}{% if routes.0.app.login_mode == "router_auto" %} · Автовход включён{% elif routes.0.app %} · Вход вручную{% endif %}</small>
+      {% elif guide and routes %}
+        {% include "panel/wg_guide.html" %}
       {% endif %}
       {% if pairing %}
         {% if setup_wg %}
@@ -61,7 +85,7 @@
             <input type="hidden" name="binding" value="{{ pairing.binding }}">
             <input type="hidden" name="hostname">
           </form>
-          <small role="status" data-pair-status>Роутер запросил имя сертификата. В настройках доступа можно проверить локальный IP или указать имя сертификата.</small>
+          <small role="status" data-pair-status></small>
         {% else %}
           <a class="secondary wide" href="?setup=wg" data-wg-assist hidden>Подключить с помощником браузера</a>
         {% endif %}
@@ -70,7 +94,7 @@
         {% include "panel/check.html" with origin="router" %}
         <small data-live="checked">{% if peer %}{{ live.fields.checked }}{% elif checked %}Проверено {{ checked.checked_at|date:"d.m H:i" }}{% endif %}</small>
       </div>
-      <small class="warning" data-live-partial{% if not partial %} hidden{% endif %}>Часть подключений недоступна</small>
+      <small class="warning" data-live-partial{% if not partial or guide %} hidden{% endif %}>Часть подключений недоступна</small>
     </section>
     {% include "panel/app_launcher.html" %}
     <section class="card channels" id="channels" aria-label="Диагностика подключений">
@@ -109,7 +133,7 @@
               <div><strong>{{ router_app.name }}</strong>{% include "panel/wg_status.html" with app=router_app compact_time=True %}</div>
               {% include "panel/app_options.html" with app=router_app %}
             </div>
-          {% elif quick_router %}<a href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Настроить автовход в Keenetic</a>
+          {% elif quick_router %}<a href="{% url 'wg_app_add' router.pk %}?preset=keenetic">{% if routes.0.app.login_mode == "router_auto" %}Настройки автовхода{% else %}Настроить автовход в Keenetic{% endif %}</a>
           {% elif wg_connection and routes %}<a href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить вход в Keenetic через WireGuard</a>{% endif %}
         </details>
         {% elif setup_wg and wg_available %}

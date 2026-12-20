@@ -205,6 +205,7 @@ def router_detail(request, pk):
     source = info["interfaces"]
     info["active_interfaces"] = sum(row.get("status_key") == "online" for row in source.interface_items) if source else 0
     if not info["wg_connection"]:
+        info["wg_existing_login"] = wg_setup.RouterLogin(auto_id="existing_%s")
         info["wg_existing_form"] = wg_setup.LocalAccess(auto_id="existing_%s")
         info["rci_sources"] = [option for _, option in wg_setup.source_options(connections, info["peer"])]
     else:
@@ -215,6 +216,11 @@ def router_detail(request, pk):
         except ValueError:
             info["rci_destination"] = "проверьте порт"
     info["setup_wg"] = request.GET.get("setup") == "wg"
+    if info["peer"]:
+        info["guide"] = wg_setup.guided_access(info["peer"], info["wg_connection"])
+        if info["setup_wg"] and request.session.get("wg_download") == [router.pk, info["peer"].public]:
+            del request.session["wg_download"]
+            info["download_now"] = True
     info["pairing"] = wg_setup.pairing(info["peer"], info["wg_connection"])
     try:
         wg_network = wireguard.network() if settings.WG_ENDPOINT else None
@@ -344,11 +350,10 @@ def router_add(request):
             messages.error(request, "WireGuard на сервере не настроен.")
             return redirect("routers")
         name = RouterNameForm(request.POST)
-        login = wg_setup.RouterLogin(request.POST, auto_id="new_%s", use_required_attribute=False) if request.POST.get("wg_password") else None
-        local = wg_setup.LocalAccess(request.POST, auto_id="new_%s") if login else None
+        login, local = wg_setup.creation_forms(request.POST, auto_id="new_%s")
         if not name.is_valid() or (login and (not login.is_valid() or not local.is_valid())):
             return render(request, "panel/routers.html", {
-                "wg_name_error": name["name"].errors, "client_create_auto_open": True,
+                "wg_start": request.POST.get("wg_start"), "wg_name_error": name["name"].errors, "client_create_auto_open": True,
                 "wg_local_form": local or wg_setup.LocalAccess(auto_id="new_%s"),
                 "wg_login_form": login or wg_setup.RouterLogin(auto_id="new_%s", use_required_attribute=False),
                 "client_create_form": ClientCreateForm(initial={
@@ -357,6 +362,7 @@ def router_add(request):
         router = Router.objects.create(owner=request.user, name=name.cleaned_data["name"])
         try:
             wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True, login=login, local=local))
+            wg_setup.schedule_download(request, router)
         except wireguard.HubError as exc:
             messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
         return redirect(reverse("router", args=[router.pk]) + "?setup=wg")

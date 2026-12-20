@@ -9,7 +9,7 @@ from django.views.decorators.debug import sensitive_variables
 from .client_summary import https_origin
 from .models import Connection
 from .secrets import encrypt_secret
-from .wg_transport import SNI_MESSAGES, auto_endpoint, lan_address
+from .wg_transport import SNI_HTTP_DENIED, SNI_MESSAGES, TLS_REFUSED, TLS_TIMEOUT, auto_endpoint, lan_address
 from .wireguard import HubError
 
 
@@ -123,7 +123,7 @@ def source_options(connections, peer):
 
 
 @sensitive_variables()
-def configure(peer, source_value, allow_rules, *, creating=False, login=None, local=None):
+def configure(peer, source_value, allow_rules, *, creating=False, login=None, local=None, quick_login=False):
     """Called under a transaction. No outbound traffic or application login grants."""
     if peer.deleting:
         raise HubError("Клиент уже удаляется.")
@@ -138,7 +138,7 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None, lo
             profile.update(local.automatic(peer))
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
-        Connection.objects.create(**profile)
+        Connection.objects.create(**profile, wg_quick_login=quick_login)
     elif source_value:
         options = source_options(peer.router.connections.all(), None if creating else peer)
         source = next((c for c, option in options if constant_time_compare(option["value"], source_value)), None)
@@ -160,9 +160,44 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None, lo
         peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
 
 
+def creation_forms(post, *, auto_id="id_%s"):
+    # Older dialogs used an empty password to create just a tunnel.
+    mode = post.get("wg_start")
+    if mode == "tunnel" or (not mode and not post.get("wg_password")):
+        return None, None
+    return (RouterLogin(post, auto_id=auto_id, use_required_attribute=False),
+            LocalAccess(post, auto_id=auto_id))
+
+
 def creation_options(post, *, new_client=False, login=None, local=None):
-    source = "" if new_client else post.get("rci_source", "")
-    consent = post.get("allow_rules") == "yes"
+    start = post.get("wg_start")
+    source = "" if new_client or start else post.get("rci_source", "")
+    quick = bool(login and start in ("managed", "login"))
+    consent = (quick and start == "managed") if start else post.get("allow_rules") == "yes"
     if not source and not consent and not login:
         return {}
-    return {"setup": lambda peer: configure(peer, source, consent, creating=True, login=login, local=local)}
+
+    def setup(peer):
+        configure(peer, source, consent, creating=True, login=login, local=local, quick_login=quick)
+
+    return {"setup": setup}
+
+
+def guided_access(peer, current):
+    """Offer fallbacks only for a first contact with an unavailable HTTPS service."""
+    if (not current or current.status != "offline" or current.wg_tls_pin != "pending"
+            or current.endpoint != auto_endpoint(peer)
+            or current.diagnostic_message not in (*SNI_MESSAGES, TLS_TIMEOUT, TLS_REFUSED)):
+        return None
+    binding = local_binding(peer, current)
+    if binding:
+        return {"binding": binding, "lan": lan_address(peer.ip),
+                "sni": current.diagnostic_message in SNI_MESSAGES,
+                "denied": current.diagnostic_message == SNI_HTTP_DENIED}
+
+
+def schedule_download(request, router):
+    # The redirect loads instructions. Only the creating session may trigger
+    # a single automatic POST, and only for the peer just provisioned.
+    if request.POST.get("wg_start") in ("managed", "login", "tunnel"):
+        request.session["wg_download"] = [router.pk, router.wg.public]

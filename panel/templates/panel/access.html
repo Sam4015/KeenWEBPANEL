@@ -5,7 +5,9 @@
   <a class="back-link" href="{% url 'router' router.pk %}">← К карточке клиента</a>
   <section class="card access-card">
     <div><small>{{ router.name }} · WireGuard</small><h1>Доступ к роутеру</h1></div>
-    {% if replace_login %}
+    {% if guide %}
+      {% include "panel/wg_guide.html" %}
+    {% elif replace_login %}
       <p>Введите данные для входа в сам Keenetic. Панель проверит их через WireGuard перед сохранением.</p>
     {% elif need_domain %}
       <p>Роутер запросил имя сертификата. Можно проверить другой адрес внутри туннеля или указать имя.</p>
@@ -41,14 +43,14 @@
       </form>
     {% endif %}
     {% if not replace_login and not configured_name %}
-    {% if saved or need_domain %}
+    {% if saved or need_domain or guide %}
       <details{% if login.errors %} open{% endif %}><summary>Ввести другие данные для входа по IP</summary>
     {% endif %}
     <form method="post" class="form-card">{% csrf_token %}
       {{ login.as_p }}
       <button class="primary wide" name="access" value="password">{% if pin %}Обновить данные входа{% else %}Подключить управление{% endif %}</button>
     </form>
-    {% if saved or need_domain %}</details>{% endif %}
+    {% if saved or need_domain or guide %}</details>{% endif %}
     {% endif %}
     {% if pin %}
       <details class="access-help"{% if candidate %} open{% endif %}>

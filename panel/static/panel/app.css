@@ -190,8 +190,6 @@ dialog .form-card { margin:14px 0 }
 .access-card code { display:block; font-size:13px; overflow-wrap:anywhere; margin:6px 0 12px }
 .access-card .access-help .secondary { width:100% }
 .access-card .access-help { border-top:1px solid var(--line); padding-top:14px }
-[data-wg-intro] { min-width:0 }
-[data-wg-intro] p:first-child { margin:8px 0 }
 .removal-note { font-size:13px; color:var(--muted) }
 .client-row .removal-note { grid-column:1/-1 }
 @media(min-width:781px) { .client-row .removal-note { grid-column:2/5 } }
@@ -208,7 +206,6 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 .password-toggle { position:absolute; inset:0 0 0 auto; padding:0 13px; color:var(--blue); font-size:13px }
 .form-card .primary,.login-card .primary,.client-create-form .primary { margin-top:18px }
 .client-dialog-actions .primary { margin:0 }
-.client-create-form [data-second] h3 { margin-top:8px }
 .helptext,.form-card small { margin-top:6px }
 .errorlist { padding:10px 14px; border-radius:10px; list-style:none }
 .choice { display:block; padding:16px; margin-top:12px; cursor:pointer }
@@ -373,3 +370,20 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 .removal-receipt { position:relative; padding-right:52px }
 .removal-receipt form { position:absolute; top:5px; right:5px }
 .removal-receipt p { margin-top:5px }
+
+/* WireGuard onboarding */
+[data-wg-intro] fieldset,[data-https-fields] { min-width:0 }
+[data-wg-intro]>small,[data-vpn-label] { margin-top:8px }
+.wg-username>summary { color:var(--blue); font-size:13px; padding-block:10px 6px }
+.wg-more { margin:8px 0 12px; border-block:1px solid var(--line) }
+.wg-more>summary { font-size:14px; font-weight:600 }
+.wg-more[open] { padding-bottom:12px }
+.wg-more label { margin-top:0 }
+.get-started { margin-top:14px }
+.wg-more .local-access,.wg-more button,[data-to-wg] { margin-top:12px }
+.wg-guide { padding:14px; border-radius:14px; background:var(--tint); margin:12px 0 }
+.wg-guide :is(form,small,a,details) { margin-top:8px }
+.wg-guide button { white-space:normal; height:auto }
+.wg-steps { padding-left:20px; margin-block:10px; font-size:14px }
+.wg-steps li { padding:3px }
+.wg-steps li::marker { color:var(--blue); font-weight:700 }

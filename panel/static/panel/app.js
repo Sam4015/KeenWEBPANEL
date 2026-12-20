@@ -127,13 +127,46 @@ document.querySelectorAll("[data-ip-choices]").forEach(box => {
   sync();
 });
 
+document.querySelectorAll("[data-wg-intro]").forEach(intro => {
+  const form = intro.closest("form");
+  const mode = intro.querySelector("[data-setup-mode]");
+  const submit = intro.querySelector("[data-allow-rules]");
+  const {wg_username: login, wg_password: password} = form.elements;
+  function sync() {
+    const tunnel = mode.value === "tunnel";
+    for (const fields of intro.querySelectorAll("[data-wg-credentials], [data-wg-manual]")) {
+      fields.hidden = fields.disabled = tunnel;
+    }
+    intro.querySelector("[data-login-notice]").hidden = tunnel;
+    intro.querySelector("[data-rule-notice]").hidden = mode.value !== "managed";
+    intro.querySelector("[data-tunnel-only]").hidden = !tunnel;
+    intro.querySelector("[data-login-name]").textContent = login.value || "не указан";
+    submit.value = mode.value;
+    login.required = password.required = !tunnel;
+  }
+  mode.addEventListener("change", sync);
+  login.addEventListener("input", sync);
+  login.addEventListener("invalid", () => { login.closest("details").open = true; });
+  form.addEventListener("reset", () => setTimeout(sync, 0));
+  // An implicit Enter must not opt in to firewall changes.
+  form.addEventListener("keydown", event => {
+    if (intro.disabled || event.isComposing || event.key !== "Enter" || event.target.tagName !== "INPUT") return;
+    event.preventDefault();
+    if (event.target === form.elements.name && mode.value !== "tunnel" && !password.value) password.focus();
+    else submit.focus();
+  });
+  form.addEventListener("submit", event => {
+    if (!intro.disabled && event.submitter !== submit) event.preventDefault();
+  });
+  sync();
+});
+
 const clientDialog = document.querySelector("#client-create-dialog");
 if (clientDialog) {
   const form = clientDialog.querySelector("[data-create]");
-  const first = form.querySelector("[data-first]");
-  const second = form.querySelector("[data-second]");
+  const intro = form.querySelector("[data-wg-intro]");
   const https = form.querySelector("[data-https-fields]");
-  const {name, username, password, auth_method: auth} = form.elements;
+  const {username, password, auth_method: auth} = form.elements;
   function showCredentials() {
     if (!auth) return;
     const token = auth.value === "token";
@@ -142,64 +175,30 @@ if (clientDialog) {
     username.required = !token;
     password.labels[0].textContent = token ? "Токен доступа" : "Пароль Keenetic";
   }
-  function setupActions() {
-    const managed = form.elements.via.value === "wg" && !!form.elements.wg_password?.value;
-    form.querySelector("[data-managed-setup]").hidden = !managed;
-    form.querySelector("[data-managed-setup] fieldset").disabled = !managed;
-    form.querySelector("[data-allow-rules]").disabled = !managed;
-    form.querySelector("[data-tunnel-only]").hidden = managed;
-    const standard = form.querySelector("[data-standard-create]");
-    standard.textContent = managed ? "Создать без управления правилами" : "Создать клиента";
-    standard.classList.toggle("primary", !managed);
-    standard.classList.toggle("text-btn", managed);
-  }
-  form.elements.wg_password?.addEventListener("input", setupActions);
-  function showStep(next) {
-    const wg = form.elements.via.value === "wg";
-    if (!first) return;
-    first.hidden = next;
-    second.hidden = !next;
-    https.disabled = https.hidden = !next || wg;
-    const intro = form.querySelector("[data-wg-intro]");
-    intro.hidden = intro.disabled = !next || !wg;
-    setupActions();
-    form.querySelector("[data-setup-title]").textContent = (wg ? "WireGuard" : "HTTPS") + " · " + name.value;
+  function showMethod(wg) {
+    if (!https) return;
+    if (intro) {
+      intro.hidden = intro.disabled = !wg;
+      form.querySelector("[data-vpn-label]").hidden = !wg;
+      form.elements.via.value = wg ? "wg" : "https";
+    }
+    https.disabled = https.hidden = wg;
     showCredentials();
     clientDialog.scrollTop = 0;
-    if (clientDialog.open) (next ? (wg ? form.elements.wg_password : form.elements.endpoint) : name)?.focus();
   }
-  function proceed() {
-    name.value = name.value.trim();
-    if (name.reportValidity()) showStep(true);
-  }
-  form.querySelector("[data-next]")?.addEventListener("click", proceed);
-  form.querySelector("[data-prev]")?.addEventListener("click", () => showStep(false));
+  form.querySelector("[data-to-https]")?.addEventListener("click", () => showMethod(false));
+  form.querySelector("[data-to-wg]")?.addEventListener("click", () => showMethod(true));
   auth?.addEventListener("change", () => {
     password.value = "";
     showCredentials();
   });
-  form.addEventListener("keydown", event => {
-    if (!first || event.isComposing || event.key !== "Enter" || event.target.tagName !== "INPUT") return;
-    event.preventDefault();
-    if (!first.hidden) return proceed();
-    const allow = form.querySelector("[data-allow-rules]");
-    // Never opt into router changes by submitting implicitly from a password field.
-    if (!allow.disabled) allow.focus();
-    else form.requestSubmit(form.querySelector("[data-standard-create]"));
-  });
   form.addEventListener("submit", event => {
-    if (!first) return;
-    if (!first.hidden) {
-      event.preventDefault();
-      proceed();
-    } else {
-      // Keep the clicked submitter enabled so only its explicit consent is posted.
-      if (form.dataset.submitting) event.preventDefault();
-      else form.dataset.submitting = "true";
-    }
+    if (event.defaultPrevented) return;
+    if (form.dataset.submitting) event.preventDefault();
+    else form.dataset.submitting = "true";
   });
   document.querySelectorAll("[data-open-client-dialog]").forEach(button => button.addEventListener("click", () => {
-    showStep(false);
+    showMethod(!!intro);
     clientDialog.showModal();
   }));
   window.addEventListener("pageshow", () => { delete form.dataset.submitting; });
@@ -207,12 +206,19 @@ if (clientDialog) {
   close.addEventListener("click", () => clientDialog.close());
   clientDialog.addEventListener("close", () => {
     form.reset();
+    for (const toggle of form.querySelectorAll('.password-toggle[aria-pressed="true"]')) toggle.click();
     if (clientDialog.dataset.autoOpen === "true") location.assign(close.dataset.returnToOverview);
   });
   if (clientDialog.dataset.autoOpen === "true") {
-    showStep(form.hasAttribute("data-retry") && !!name.value.trim() && !first.querySelector(".errorlist"));
+    showMethod(!!intro && !form.hasAttribute("data-retry"));
     clientDialog.showModal();
   }
+}
+
+const download = document.querySelector("form[data-download-now]");
+if (download) {
+  download.removeAttribute("data-download-now");
+  window.addEventListener("load", () => download.requestSubmit(), {once: true});
 }
 
 document.querySelectorAll("[data-modal]").forEach(button => {
@@ -457,7 +463,9 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
       if (id && (!live.connections[id] || live.connections[id].status === "online")) note.remove();
     });
     const access = live.connections[card.dataset.awaitAccess]?.status;
-    if (access && access !== "unknown" && access !== card.dataset.accessState
+    const statusChanged = access && access !== card.dataset.accessState;
+    const tunnelChanged = access === "offline" && live.tunnel !== card.dataset.tunnelState;
+    if ((statusChanged || tunnelChanged)
         && !document.querySelector("dialog[open]")
         && (!card.contains(document.activeElement) || document.activeElement.closest("[data-wg-download]"))) {
       location.reload();
@@ -465,7 +473,7 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
     }
     badge(tunnel, live.tunnel, live.tunnel_label);
     badge(card.querySelector("[data-live-client]"), live.state, live.state === "unknown" ? "Нет данных" : live.label);
-    card.querySelector("[data-live-partial]").hidden = !live.partial;
+    card.querySelector("[data-live-partial]").hidden = !live.partial || !!card.querySelector("[data-guide]");
     card.querySelector("[data-rules-note]").hidden = !live.fields.rules;
     for (const field of card.querySelectorAll("[data-live]")) {
       write(field, live.fields[field.dataset.live]);

@@ -238,6 +238,37 @@ class PeerTests(TestCase):
         self.assertIn("HTTPS", peer.firewall_message)
         self.assertFalse(peer.permits.exists())
 
+    def test_named_download_tracks_rename_and_rotation_without_changing_keys_on_rename(self):
+        self.post("create")
+        original = self.post("download")
+        for name, filename in [("Иван", "Ivan.conf"), ("Офис № 1", "Ofis-1.conf"),
+                               ("Захар", "Zakhar.conf"), ("Саня", "Sanya.conf"),
+                               ("Артём", "Artyom.conf"), ("Йошкар-Ола", "Yoshkar-Ola.conf"),
+                               ("Keen_2", "Keen_2.conf"), ("🏠", f"keen-{self.router.pk}.conf"),
+                               ("Office.conf", "Office.conf"), ("CON", "_CON.conf"),
+                               ("Дом/Дача", "Dom-Dacha.conf"), ("...", f"keen-{self.router.pk}.conf")]:
+            with self.subTest(name=name):
+                self.client.post(self.path + "rename/", {"name": name}, secure=True)
+                response = self.post("download")
+                self.assertEqual(response.content, original.content)
+                self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="{filename}"')
+                self.assertContains(self.client.get(self.path, secure=True), filename)
+        self.client.post(self.path + "rename/", {"name": "Иван"}, secure=True)
+        self.post("rotate")
+        rotated = self.post("download")
+        self.assertIn("Ivan.conf", rotated.headers["Content-Disposition"])
+        self.assertNotEqual(rotated.content, original.content)
+
+    def test_filename_is_one_safe_component(self):
+        self.router.name = '../Центр\\А:2"\r\n\u202e' + '🏠' * 82
+        filename = self.router.wg_filename
+        self.assertLessEqual(len(filename.encode()), 255)
+        self.assertNotRegex(filename, r'[/\\:"\r\n\u202e]')
+        self.assertEqual(filename, "Tsentr-A-2.conf")
+        self.router.name = "щ" * 100
+        self.assertLessEqual(len(self.router.wg_filename), 255)
+        self.assertRegex(self.router.wg_filename, r"^[A-Za-z0-9_-]+\.conf$")
+
     def test_multiple_configs_rotation_restart_and_revocation(self):
         self.post("create")
         peer = WireGuardPeer.objects.get()

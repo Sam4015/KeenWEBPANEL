@@ -44,6 +44,111 @@ class AutoRCITests(TestCase):
         self.peer.handshake = self.peer.checked_at = timezone.now()
         self.peer.save()
 
+    def test_unified_entry_creates_one_download_then_verified_autologin(self):
+        self.create(wg_start="managed")
+        self.assertTrue(self.peer.firewall_enabled)
+        self.assertTrue(self.peer.rci.wg_quick_login)
+        first = self.client.get(self.response.url, secure=True)
+        self.assertContains(first, "data-download-now", count=1)
+        self.assertContains(first, "Dom.conf")
+        self.assertNotContains(self.client.get(self.response.url, secure=True), "data-download-now")
+        opts = dict(secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+        url = self.path + "wg/open-router/"
+        self.assertEqual(self.client.post(url, **opts).status_code, 400)
+        self.online()
+        with tls_router():
+            call_command("wg_check")
+        card = self.client.get(self.path, **opts)
+        self.assertContains(card, "Автовход включён")
+        self.assertNotContains(card, "private-login")
+        for _ in range(2):
+            self.assertContains(self.client.post(url, **opts), 'name="ticket"')
+        self.assertEqual(self.peer.apps.get().login_mode, "router_auto")
+        self.assertFalse(Connection.objects.get().wg_quick_login)
+
+    def test_new_entry_in_existing_card_and_password_change_revokes_quick_login(self):
+        router = Router.objects.create(owner=self.owner, name="Захар")
+        path = f"/routers/{router.pk}/"
+        page = self.client.get(path, secure=True)
+        self.assertContains(page, 'id="existing_wg_username"')
+        result = self.client.post(path + "wg/create/", {**self.data, "wg_start": "login"}, secure=True)
+        self.assertEqual(result.status_code, 302)
+        page = self.client.get(result.url, secure=True)
+        self.assertContains(page, "data-download-now", count=1)
+        self.assertContains(page, "Zakhar.conf")
+        self.assertTrue(Connection.objects.get().wg_quick_login)
+        self.client.post(path + "wg/access/", {"access": "password", "wg_username": "new",
+                                                "wg_password": "updated"}, secure=True)
+        self.assertFalse(Connection.objects.get().wg_quick_login)
+
+    def test_unified_entry_no_password_requires_explicit_tunnel_mode(self):
+        invalid = self.client.post("/routers/add/", {**self.data, "wg_start": "managed", "wg_password": ""}, secure=True)
+        self.assertIn("wg_password", invalid.context["wg_login_form"].errors)
+        self.assertFalse(Router.objects.exists())
+        self.create(wg_start="tunnel", allow_rules="yes", wg_http="on")
+        self.assertFalse(Connection.objects.exists())
+        self.assertFalse(self.peer.firewall_enabled)
+        self.assertContains(self.client.get(self.response.url, secure=True), "data-download-now")
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_guide_only_offers_http_on_absent_https_and_uses_same_tunnel(self):
+        self.create(wg_start="login")
+        self.assertFalse(self.peer.firewall_enabled)
+        self.online()
+        with tls_router(plain=True) as server:
+            server.unreachable = {(self.peer.ip, 443)}
+            refresh_connection(self.peer.rci)
+            self.assertEqual(server.destinations, [(self.peer.ip, 443)])
+            page = self.client.get(self.path, secure=True)
+            self.assertContains(page, "Разрешить HTTP внутри WireGuard")
+            self.assertContains(page, "Проверить локальный адрес 192.168.1.1")
+            data = dict(access="local", binding=page.context["guide"]["binding"], wg_http="on")
+            self.client.post(self.access, {**data, "binding": "old"}, secure=True)
+            self.assertEqual(len(server.destinations), 1)
+            self.assertEqual(self.client.post(self.access, data, secure=True).status_code, 302)
+            self.assertEqual(set(server.slots), {self.peer.ip})
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 80), (self.peer.ip, 443)})
+        card = self.client.get(self.path, secure=True)
+        self.assertContains(card, "HTTP через WireGuard")
+        self.assertContains(card, "Автовход включён")
+        self.assertNotContains(card, "Разрешить HTTP внутри WireGuard")
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_guide_http_denial_then_confirmed_lan(self):
+        self.create(wg_start="managed")
+        self.online()
+        with tls_router() as server, patch("panel.wg_transport.http_challenge") as challenge:
+            from .wg_transport import HTTPPolicyDenied
+            challenge.side_effect = HTTPPolicyDenied("Роутер запретил HTTP через WireGuard (403/0x1210).")
+            server.unreachable = {(self.peer.ip, 443)}
+            refresh_connection(self.peer.rci)
+            binding = self.client.get(self.path, secure=True).context["guide"]["binding"]
+            data = dict(access="local", binding=binding, wg_http="on")
+            page = self.client.post(self.access, data, secure=True)
+            self.assertContains(page, "Проверьте «Пользователи и доступ»")
+            self.assertContains(page, "Подтверждаю адрес")
+            self.assertFalse(Connection.objects.get().wg_peer.firewall_http)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            response = self.client.post(self.access, {**data, "wg_lan": "192.168.1.1"}, secure=True)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(Connection.objects.get().endpoint, "https://192.168.1.1:443")
+            self.assertEqual(set(server.slots), {self.peer.ip})
+
+    def test_no_http_prompt_on_tls_failure_or_wrong_password(self):
+        self.create(wg_start="managed")
+        self.online()
+        with tls_router() as server:
+            with patch("panel.wg_transport.fingerprint", side_effect=ssl.SSLCertVerificationError()):
+                refresh_connection(self.peer.rci)
+                self.assertFalse(server.requests)
+                self.assertNotContains(self.client.get(self.path, secure=True), "Разрешить HTTP внутри WireGuard")
+            server.expected_login = {"invalid": True}
+            refresh_connection(self.peer.rci)
+            card = self.client.get(self.path, secure=True)
+            self.assertNotContains(card, "Разрешить HTTP внутри WireGuard")
+            self.assertContains(card, "Проверить логин и пароль")
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+
     def test_new_client_password_only_in_vpn_waits_for_handshake_and_enrolls(self):
         self.create(allow_rules="yes", endpoint="https://other.invalid", hostname="other.invalid", port=80)
         c = self.peer.rci

@@ -3,6 +3,6 @@
   {% csrf_token %}<input type="hidden" name="return_to" value="{{ origin }}">
   {% for c in connections %}<input type="hidden" data-check-url="{% url 'connection_check' router.pk c.pk %}">{% endfor %}
   {% if peer and not wg_connection %}<input type="hidden" data-check-url="{% url 'wg_action' router.pk 'refresh' %}">{% endif %}
-  <button class="text-btn" type="submit" title="Принудительно обновить данные и время работы {{ connections.0.name|default:router.name }}{% if connections|length > 1 %} и остальных подключений{% endif %}"><svg><use href="#i-reload"/></svg>Проверить сейчас</button>
+  <button class="text-btn" type="submit" title="Принудительно обновить данные и время работы {{ connections.0.name|default:router.name }}{% if connections|length > 1 %} и остальных подключений{% endif %}"><svg><use href="#i-reload"/></svg>{% if guide or wg_connection.status == "offline" and live.tunnel == "online" %}Проверить повторно{% else %}Проверить сейчас{% endif %}</button>
 </form>
 {% endif %}
