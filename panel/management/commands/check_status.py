@@ -16,9 +16,11 @@ from urllib.request import (
 )
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.utils import timezone
 
-from panel.models import Connection
+from panel.models import Connection, WireGuardPeer
+from panel.wireguard import HubError
 from panel.wg_transport import (SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
                                 tls_diagnostic, valid_endpoint)
 from panel.secrets import decrypt_secret
@@ -103,16 +105,32 @@ def probe_connection(connection, *, session=None):
         try:
             discovered = enroll(connection)
             if discovered:
+                if not pending_profile(connection).exists():
+                    raise OSError("Stale enrollment")
                 candidate = copy(connection)
-                candidate.endpoint, candidate.wg_tls_pin = discovered, ""
+                candidate.endpoint, candidate.wg_tls_pin = discovered
+                http = candidate.endpoint.startswith("http://")
+                candidate.wg_peer = copy(connection.wg_peer)
+                candidate.wg_peer.firewall_http = http
                 ok, version = probe_connection(candidate, session=session)
                 if not ok:
-                    connection.diagnostic_message = candidate.diagnostic_message or SNI_REQUIRED
+                    connection.diagnostic_message = (candidate.diagnostic_message or
+                                                     "Не удалось подтвердить вход в RCI через WireGuard.")
                     return False, ""
-                if not pending_profile(connection).update(endpoint=discovered, wg_tls_pin=""):
-                    raise OSError("Stale enrollment")
-                connection.endpoint, connection.wg_tls_pin = discovered, ""
+                # Save only after the router has answered RCI. No network I/O in this transaction.
+                changes = dict(endpoint=candidate.endpoint, wg_tls_pin=candidate.wg_tls_pin,
+                               wg_auto_lan=None, wg_auto_http=False)
+                with transaction.atomic():
+                    if not pending_profile(connection).update(**changes):
+                        raise OSError("Stale enrollment")
+                    WireGuardPeer.objects.filter(pk=connection.wg_peer_id).update(firewall_http=http)
+                connection.wg_peer.firewall_http = http
+                for field, value in changes.items():
+                    setattr(connection, field, value)
                 return True, version
+        except HubError as error:
+            connection.diagnostic_message = str(error)
+            return False, ""
         except (OSError, ValueError) as error:
             if connection.wg_peer.tunnel[0] != "online":
                 connection.diagnostic_message = "Ожидаем подключения WireGuard. Управление настроится автоматически."
@@ -554,6 +572,7 @@ def refresh_connection(connection):
         updated = Connection.objects.filter(
             pk=connection.pk, wg_peer_id=connection.wg_peer_id, wg_peer__public=connection.wg_peer.public,
             wg_peer__deleting=False, wg_tls_pin=connection.wg_tls_pin, endpoint=connection.endpoint,
+            wg_auto_lan=connection.wg_auto_lan, wg_auto_http=connection.wg_auto_http,
             username=connection.username, auth_method=connection.auth_method, password=connection.password,
         ).update(**fields)
         if updated and not was_online and connection.status == Connection.Status.ONLINE:

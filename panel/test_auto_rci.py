@@ -72,6 +72,137 @@ class AutoRCITests(TestCase):
             self.assertEqual(server.requests[0][0], "/auth")
             self.assertEqual(len(server.names), len(server.requests) + 2)
 
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_https_lan_after_vpn_refused_and_no_rediscovery(self):
+        self.create(wg_lan="192.168.1.1", wg_http="on", allow_rules="yes")
+        with tls_router() as server:
+            server.unreachable = {(self.peer.ip, 443)}
+            call_command("wg_check")
+            self.assertFalse(server.destinations)
+            self.online()
+            call_command("wg_check")
+            c = Connection.objects.get()
+            self.assertEqual((c.endpoint, c.status), ("https://192.168.1.1:443", "online"))
+            self.assertEqual(server.destinations[0], (self.peer.ip, 443))
+            self.assertEqual(set(server.destinations[1:]), {("192.168.1.1", 443)})
+            self.assertEqual(set(server.slots), {self.peer.ip})
+            self.assertEqual(router_endpoint(c.wg_peer).hostname, "192.168.1.1")
+            self.assertFalse(c.wg_auto_http or c.wg_auto_lan or c.wg_peer.firewall_http)
+            server.destinations.clear()
+            call_command("wg_check")
+            self.assertFalse(server.destinations)
+            refresh_connection(c)
+            self.assertEqual(set(server.destinations), {("192.168.1.1", 443)})
+        with tls_router() as changed:
+            refresh_connection(c)
+            self.assertEqual(c.status, "offline")
+            self.assertFalse(changed.requests)
+            self.assertEqual(changed.destinations, [("192.168.1.1", 443)])
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_http_lan_after_absent_services_only_with_both_permissions(self):
+        self.create(wg_lan="192.168.1.1", wg_http="on")
+        self.online()
+        with tls_router(plain=True) as server:
+            server.unreachable = {(self.peer.ip, 443), ("192.168.1.1", 443), (self.peer.ip, 80)}
+            call_command("wg_check")
+            c = Connection.objects.get()
+            self.assertEqual((c.status, c.endpoint, c.wg_tls_pin), ("online", "http://192.168.1.1:80", ""))
+            self.assertTrue(c.wg_peer.firewall_http)
+            self.assertFalse(c.wg_auto_http or c.wg_auto_lan)
+            self.assertEqual(server.destinations[:3], [(self.peer.ip, 443), ("192.168.1.1", 443), (self.peer.ip, 80)])
+            self.assertEqual(set(server.destinations[3:]), {("192.168.1.1", 80)})
+            self.assertEqual(set(server.slots), {self.peer.ip})
+            self.assertEqual([path for path, _ in server.requests], ["/auth"] * 3 + DIAGNOSTICS)
+            self.assertContains(self.client.get(self.path, secure=True), "Открыть Keenetic")
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_http_vpn_rechecks_before_saving_existing_client(self):
+        self.create()
+        self.online()
+        page = self.client.get(self.access, secure=True)
+        data = dict(access="local", binding=page.context["local_binding"], wg_http="on")
+        with tls_router(plain=True) as server:
+            server.unreachable = {(self.peer.ip, 443)}
+            result = self.client.post(self.access, data, secure=True)
+            self.assertRedirects(result, self.path, fetch_redirect_response=False)
+            c = Connection.objects.get()
+            self.assertTrue(c.wg_peer.firewall_http)
+            self.assertEqual((c.status, c.endpoint), ("online", f"http://{self.peer.ip}:80"))
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 80), (self.peer.ip, 443)})
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_denies_changed_lan_and_stale_permissions(self):
+        response = self.client.post("/routers/add/", {**self.data, "wg_lan": "10.77.0.3"}, secure=True)
+        self.assertIn("wg_lan", response.context["wg_local_form"].errors)
+        self.assertFalse(Connection.objects.exists())
+        self.create(wg_lan="192.168.1.1", wg_http="on")
+        self.online()
+        c = Connection.objects.get()
+        with patch("panel.wg_transport.device_socket") as dial:
+            with override_settings(WG_LAN_IP="192.168.2.1"):
+                refresh_connection(c)
+                self.assertIn("Адрес LAN изменился", c.diagnostic_message)
+            Connection.objects.update(wg_auto_lan=None, wg_auto_http=False)
+            self.assertFalse(probe_connection(c)[0])
+            dial.assert_not_called()
+        with tls_router() as server:
+            server.unreachable = {(self.peer.ip, 443)}
+            refresh_connection(Connection.objects.get())
+            self.assertEqual(server.destinations, [(self.peer.ip, 443)])
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_never_retries_rejected_login_elsewhere(self):
+        self.create(wg_lan="192.168.1.1", wg_http="on")
+        self.online()
+        with tls_router() as server:
+            server.expected_login = {"invalid": True}
+            refresh_connection(Connection.objects.get())
+            self.assertIn("401", Connection.objects.get().diagnostic_message)
+            self.assertEqual(len(server.requests), 2)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            c = Connection.objects.get()
+            self.assertEqual(c.wg_tls_pin, read_peer_pin(self.peer))
+            self.assertFalse(c.wg_auto_http or c.wg_auto_lan)
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_stops_at_invalid_certificate_before_first_login(self):
+        self.create(wg_lan="192.168.1.1", wg_http="on")
+        self.online()
+        with tls_router() as server, patch("panel.wg_transport.fingerprint", side_effect=ssl.SSLCertVerificationError()):
+            refresh_connection(Connection.objects.get())
+            self.assertFalse(server.requests)
+            self.assertEqual(server.destinations, [(self.peer.ip, 443)])
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_strict_sni_can_use_confirmed_lan_without_a_domain(self):
+        self.create(wg_lan="192.168.1.1")
+        self.online()
+        error = ssl.SSLError()
+        error.reason = "TLSV1_UNRECOGNIZED_NAME"
+        with tls_router() as server, patch("panel.wg_transport.initial_tls", side_effect=error):
+            refresh_connection(Connection.objects.get())
+            c = Connection.objects.get()
+            self.assertEqual((c.status, c.endpoint), ("online", "https://192.168.1.1:443"))
+            self.assertEqual(set(server.destinations), {("192.168.1.1", 443)})
+
+    def test_auto_http_unknown_service_does_not_receive_a_login(self):
+        self.create(wg_http="on")
+        self.online()
+        def unrelated(handler):
+            handler.server.requests.append((handler.path, handler.headers.get("Authorization")))
+            handler.send_response(302)
+            handler.send_header("Location", "https://example.test/")
+            handler.end_headers()
+
+        with tls_router(plain=True) as server, patch.object(Keenetic, "do_GET", unrelated):
+            server.unreachable = {(self.peer.ip, 443)}
+            refresh_connection(Connection.objects.get())
+            self.assertEqual(server.requests, [("/auth", None)])
+            c = Connection.objects.get()
+            self.assertEqual((c.status, c.endpoint, c.wg_tls_pin), ("offline", auto_endpoint(self.peer), "pending"))
+            self.assertFalse(c.wg_peer.firewall_http)
+
     def test_discover_device_sni_then_keep_one_session_and_skip_early_ticks(self):
         self.create()
         self.online()

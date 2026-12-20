@@ -107,10 +107,20 @@ document.querySelectorAll("[data-ip-choices]").forEach(box => {
   const select = box.querySelector("select");
   const consent = box.querySelector("[data-http-consent]");
   const checkbox = consent.querySelector("input");
+  const lan = box.querySelector("[data-auto-lan]");
   function sync() {
-    consent.hidden = checkbox.disabled = !select.value.startsWith("http-");
+    const auto = !select.value;
+    const http = select.value.startsWith("http-");
+    if (lan) {
+      const field = lan.querySelector("input");
+      lan.hidden = field.disabled = !auto;
+      if (!auto) field.checked = false;
+    }
+    consent.hidden = checkbox.disabled = !auto && !http;
     if (checkbox.disabled) checkbox.checked = false;
-    checkbox.required = !checkbox.disabled && !select.form.classList.contains("wg-setup");
+    checkbox.required = http && !select.form.classList.contains("wg-setup");
+    consent.querySelector("small").hidden = !auto;
+    box.querySelector("[data-auto-info]").hidden = !auto;
   }
   select.addEventListener("change", () => { checkbox.checked = false; sync(); });
   select.form.addEventListener("reset", () => setTimeout(sync, 0));

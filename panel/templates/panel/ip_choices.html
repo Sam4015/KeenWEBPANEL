@@ -1,9 +1,21 @@
 <div data-ip-choices>
-  {{ choices.wg_address.as_field_group }}
-  <small>HTTPS по IP WireGuard проверяется автоматически. {% if choices.lan %}Выбирайте LAN, только если это адрес самого роутера и он разрешает вход из туннеля.{% endif %}</small>
+  {% if not creating %}{{ choices.wg_address.as_field_group }}{% endif %}
+  <small data-auto-info>Сначала проверим HTTPS по IP WireGuard. Если он недоступен, попробуем разрешённые ниже варианты.</small>
+  {% if choices.lan %}
+    <label class="app-toggle" data-auto-lan>
+      <input type="checkbox" name="wg_lan" autocomplete="off" value="{{ choices.lan }}"{% if choices.wg_lan.value == choices.lan %} checked{% endif %}>
+      <span>Также проверить {{ choices.lan }}<small>Подтверждаю, что это адрес самого роутера.</small></span>
+    </label>
+  {% endif %}
+  {% if choices.wg_lan.errors %}<small class="warning">Адрес LAN изменился. Подтвердите адрес роутера заново.</small>{% endif %}
   <div data-http-consent>
-    <label class="app-toggle">{{ choices.wg_http }}<span>{{ choices.wg_http.label }}</span></label>
+    <label class="app-toggle">{{ choices.wg_http }}<span>{{ choices.wg_http.label }}<small>Только если HTTPS недоступен.</small></span></label>
     {{ choices.wg_http.errors }}
-    <small>До VPS используется HTTPS. Дальше трафик шифрует WireGuard. Не открывайте HTTP в интернете.</small>
   </div>
+  {% if creating %}
+    <details{% if choices.errors or choices.wg_address.value %} open{% endif %}>
+      <summary>Адрес и протокол вручную</summary>
+      {{ choices.wg_address.as_field_group }}
+    </details>
+  {% endif %}
 </div>

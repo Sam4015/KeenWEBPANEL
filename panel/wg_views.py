@@ -26,7 +26,7 @@ from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
 from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
 from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_MESSAGES, SNI_REQUIRED, app_target, auto_endpoint,
-                           initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
+                           choose_access, initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
                            tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
 
@@ -319,7 +319,7 @@ def access(request, pk):
                         if lan:
                             pin = read_peer_pin(peer, lan)
                         else:
-                            endpoint, pin = initial_tls(peer)
+                            endpoint, pin = choose_access(peer, **context["local_form"].automatic(peer))
                     profile.update(endpoint=endpoint, wg_tls_pin=pin)
                     # Consent applies to this test in memory. Persist it only on success.
                     peer.firewall_http = endpoint.startswith("http://")
@@ -329,6 +329,8 @@ def access(request, pk):
                 fields = read_status(test, timeout=3)
                 ok = test.status == Connection.Status.ONLINE
                 detail = test.diagnostic_message or "Проверьте доступ к HTTPS и данные входа."
+            except HubError as error:
+                ok, detail = False, str(error)
             except InvalidToken:
                 ok, detail = False, "Не удалось прочитать сохранённые данные входа."
             except (OSError, ValueError) as error:
@@ -349,7 +351,8 @@ def access(request, pk):
             if current and not Connection.objects.select_for_update().filter(
                     pk=current.pk, wg_peer=peer, endpoint=current.endpoint,
                     wg_tls_pin=current.wg_tls_pin, password=current.password,
-                    username=current.username, auth_method=current.auth_method, wg_peer__public=peer.public).exists():
+                    username=current.username, auth_method=current.auth_method, wg_peer__public=peer.public,
+                    wg_auto_http=current.wg_auto_http, wg_auto_lan=current.wg_auto_lan).exists():
                 messages.error(request, "Настройки уже изменились. Обновите карточку.")
                 return redirect("router", pk=pk)
             if verify:
@@ -368,7 +371,8 @@ def access(request, pk):
             revoke_shortcuts(peer)
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
-            profile.update(status="unknown", checked_at=None, diagnostic_message="")
+            profile.update(status="unknown", checked_at=None, diagnostic_message="",
+                           wg_auto_lan=None, wg_auto_http=False)
             if verify:
                 profile.update(fields)
             Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
@@ -441,7 +445,8 @@ def rci(request, pk):
                 messages.info(request, "Данные управления обновлены. Включите автовход заново в настройках приложения Keenetic.")
             revoke_shortcuts(peer)
             Connection.objects.update_or_create(wg_peer=peer, defaults={
-                "wg_tls_pin": "", "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
+                "wg_tls_pin": "", "wg_auto_lan": None, "wg_auto_http": False,
+                "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
                 "auth_method": data["auth_method"], "username": data["username"],
                 "password": "fernet$" + encrypt_secret(data["password"]),
                 "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",

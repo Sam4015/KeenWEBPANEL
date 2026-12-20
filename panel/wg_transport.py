@@ -7,6 +7,7 @@ import secrets
 import socket
 import ssl
 from ipaddress import ip_address
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
@@ -244,13 +245,71 @@ def initial_tls(peer):
         raise
 
 
+def unavailable(error):
+    # A bad certificate, a broken TLS handshake or a policy failure is not
+    # permission to change protocols. Only an absent service or strict SNI is.
+    return (isinstance(error, (TimeoutError, ConnectionRefusedError))
+            or tls_diagnostic(error) == SNI_REQUIRED)
+
+
+def http_challenge(peer, lan):
+    """Unauthenticated GET only. Never send a password to an arbitrary web server."""
+    origin = target(peer, "http", 80, lan)
+    opener = build_opener(*handlers(origin, peer.ip))
+    try:
+        with opener.open(origin + "/auth", timeout=3):
+            return False
+    except HTTPError as error:
+        with error:
+            headers = error.headers or {}
+            if error.code == 429:
+                raise HubError("Слишком много запросов (HTTP 429). Повторите проверку позже.") from None
+            return error.code == 401 and (
+                bool(headers.get("X-NDM-Realm") and headers.get("X-NDM-Challenge"))
+                or headers.get("WWW-Authenticate", "").lower().startswith("digest "))
+    except URLError as error:
+        if not isinstance(error.reason, (ConnectionRefusedError, TimeoutError)):
+            raise
+        return False
+    except (TimeoutError, ConnectionRefusedError, http.client.HTTPException):
+        return False
+
+
+def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
+    """Select a single login destination, probing only before authentication."""
+    if wg_auto_lan and wg_auto_lan != lan_address(peer.ip):
+        raise HubError("Адрес LAN изменился. Подтвердите его в настройках доступа.")
+    try:
+        return initial_tls(peer)
+    except OSError as first:
+        if not unavailable(first):
+            raise
+        if wg_auto_lan:
+            try:
+                return auto_endpoint(peer, wg_auto_lan), read_peer_pin(peer, wg_auto_lan)
+            except OSError as error:
+                if not unavailable(error):
+                    raise
+                if tls_diagnostic(error) == SNI_REQUIRED:
+                    first = error
+        if wg_auto_http:
+            for address in (["", wg_auto_lan] if wg_auto_lan else [""]):
+                if http_challenge(peer, address):
+                    return target(peer, "http", 80, address), ""
+            if tls_diagnostic(first) != SNI_REQUIRED:
+                raise HubError("HTTPS недоступен. Роутер не подтвердил возможность входа по HTTP. "
+                               "Проверьте доступ из туннеля.") from None
+        raise first
+
+
 def pending_profile(connection):
     peer = connection.wg_peer
     return Connection.objects.filter(
         pk=connection.pk, wg_peer_id=peer.pk, wg_peer__public=peer.public, wg_peer__deleting=False,
         wg_peer__enabled=True, wg_peer__registered=True, endpoint=connection.endpoint,
         username=connection.username, auth_method=connection.auth_method,
-        password=connection.password, wg_tls_pin="pending")
+        password=connection.password, wg_tls_pin="pending", wg_auto_lan=connection.wg_auto_lan,
+        wg_auto_http=connection.wg_auto_http, wg_peer__firewall_http=peer.firewall_http)
 
 
 def enroll(connection):
@@ -261,19 +320,23 @@ def enroll(connection):
     if (peer.deleting or peer.router_id != connection.router_id or connection.endpoint != auto_endpoint(peer, lan)
             or peer.tunnel[0] != "online"):
         raise OSError("Waiting for WireGuard")
-    # An explicit LAN profile stays on that address, including certificate renewal.
+    if not pending_profile(connection).exists():
+        raise OSError("Stale enrollment")
+    # Manual LAN profiles stay on that address. No tokens on automatic HTTP.
     if lan:
         endpoint, pin = connection.endpoint, read_peer_pin(peer, lan)
     else:
-        endpoint, pin = initial_tls(peer)
-    # A discovered name must pass normal CA verification and login first.
-    if not pin:
-        if not pending_profile(connection).exists():
-            raise OSError("Stale enrollment")
-        return endpoint
-    if not pending_profile(connection).update(wg_tls_pin=pin):
+        endpoint, pin = choose_access(peer, wg_auto_lan=connection.wg_auto_lan,
+                                      wg_auto_http=connection.wg_auto_http and connection.auth_method == "digest")
+    if endpoint != connection.endpoint or not pin:
+        # A change of address or protocol needs a successful RCI response.
+        return endpoint, pin
+    # Keep first-contact pinning for the original IP, even if login then fails.
+    if not pending_profile(connection).update(wg_tls_pin=pin, wg_auto_http=False, wg_auto_lan=None):
         raise OSError("Stale enrollment")
     connection.wg_tls_pin = pin
+    connection.wg_auto_http = False
+    connection.wg_auto_lan = None
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):

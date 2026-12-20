@@ -33,13 +33,15 @@ def auto_profile(peer, credentials, pin="pending"):
 class LocalAccess(forms.Form):
     """Offer server-defined destinations only. A posted value is never a URL to dial."""
     wg_address = forms.ChoiceField(label="Адрес управления", required=False)
+    wg_lan = forms.ChoiceField(required=False)
     wg_http = forms.BooleanField(label="Разрешаю HTTP для RCI только внутри WireGuard", required=False)
 
     def __init__(self, *args, peer=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.lan = lan_address(peer.ip if peer else None)
         vpn = peer.ip if peer else "IP WireGuard"
-        choices = [("", f"HTTPS · {vpn} (авто)")]
+        self.fields["wg_lan"].choices = [(self.lan, self.lan)] if self.lan else []
+        choices = [("", "Автоматически · сначала HTTPS")]
         if self.lan:
             choices.append((f"tls-{self.lan}", f"HTTPS · LAN {self.lan}"))
         choices.append(("http-vpn", f"HTTP · {vpn}"))
@@ -52,6 +54,19 @@ class LocalAccess(forms.Form):
         if data.get("wg_address", "").startswith("http-") and not data.get("wg_http"):
             self.add_error("wg_http", "Подтвердите HTTP внутри туннеля или выберите HTTPS.")
         return data
+
+    def clean_wg_http(self):
+        if self.cleaned_data["wg_http"] and self.data.get("wg_http") != "on":
+            raise forms.ValidationError("Подтвердите использование HTTP внутри туннеля.")
+        return self.cleaned_data["wg_http"]
+
+    def automatic(self, peer):
+        if self.cleaned_data["wg_address"]:
+            return {}
+        lan = self.cleaned_data["wg_lan"]
+        if lan and lan != lan_address(peer.ip):
+            raise HubError("Адрес LAN изменился. Обновите страницу.")
+        return {"wg_auto_lan": lan or None, "wg_auto_http": self.cleaned_data["wg_http"]}
 
     def target(self, peer):
         choice = self.cleaned_data["wg_address"]
@@ -70,7 +85,7 @@ def local_binding(peer, current):
             or current.wg_tls_pin not in ("pending", "")):
         return ""
     state = (peer.pk, peer.ip, peer.public, current.pk, current.endpoint, current.wg_tls_pin,
-             current.username, current.password, current.checked_at)
+             current.username, current.password, current.checked_at, current.wg_auto_lan, current.wg_auto_http)
     return salted_hmac("wg-local", repr(state), algorithm="sha256").hexdigest()
 
 
@@ -120,6 +135,7 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None, lo
         profile = auto_profile(peer, login.credentials())
         if local:
             profile["endpoint"], profile["wg_tls_pin"] = local.target(peer)
+            profile.update(local.automatic(peer))
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
         Connection.objects.create(**profile)

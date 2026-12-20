@@ -121,6 +121,8 @@ def tls_router(*, require_sni=False, hostname=HOST, plain=False):
 
             def connect(self, address):
                 server.destinations.append(address)
+                if address in getattr(server, "unreachable", ()):
+                    raise ConnectionRefusedError()
                 super().connect(server.server_address)
 
         thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)

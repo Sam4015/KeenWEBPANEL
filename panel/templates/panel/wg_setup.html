@@ -18,10 +18,7 @@
     <label>Логин Keenetic<input name="wg_username" maxlength="150" value="admin" autocomplete="off"></label>
     <label>Пароль Keenetic<input type="password" maxlength="255" name="wg_password" autocomplete="new-password"></label>
     <small>Без пароля создадим только туннель. Для управления по умолчанию используем HTTPS.</small>
-    <details class="local-access">
-      <summary>Подключение по IP без домена</summary>
-      {% include "panel/ip_choices.html" with choices=wg_existing_form %}
-    </details>
+    <div class="local-access">{% include "panel/ip_choices.html" with choices=wg_existing_form creating=True %}</div>
   {% endif %}
   {% if not peer.firewall_enabled and not peer.permits.exists %}{% include "panel/rule_consent.html" %}{% endif %}
   <button class="primary wide">{% if peer %}Использовать сохранённый вход{% else %}Создать WireGuard{% endif %}</button>

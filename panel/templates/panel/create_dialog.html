@@ -15,7 +15,7 @@
         {% if wg_available %}
         <label class="choice">
           <span class="row"><span class="symbol"><svg><use href="#i-lock"/></svg></span><span class="grow">WireGuard<small>Через VPN-туннель</small></span><input type="radio" name="via" value="wg"{% if not form.errors %} checked{% endif %}></span>
-          <small>Для локальных приложений и роутеров без публичного адреса.</small>
+          <small>Рекомендуем для управления роутером и приложениями. Домен можно не указывать.</small>
         </label>
         {% endif %}
         <label class="choice">
@@ -32,13 +32,10 @@
       <fieldset data-wg-intro disabled>
         <p>Введите данные Keenetic, затем импортируйте конфиг и включите туннель на роутере.</p>
         {{ wg_login_form.as_p }}
-        {% if wg_local_form.errors %}<small class="warning">Проверьте адрес и согласие на HTTP после ввода пароля.</small>{% endif %}
+        {% if wg_local_form.errors %}<small class="warning">Введите пароль повторно и проверьте параметры доступа.</small>{% endif %}
         <small data-tunnel-only>Без пароля создадим только туннель.</small>
         <div data-managed-setup hidden>
-          <details class="local-access"{% if wg_local_form.errors or wg_local_form.wg_address.value %} open{% endif %}>
-            <summary>Подключение по IP без домена</summary>
-            <fieldset>{% include "panel/ip_choices.html" with choices=wg_local_form %}</fieldset>
-          </details>
+          <fieldset class="local-access">{% include "panel/ip_choices.html" with choices=wg_local_form creating=True %}</fieldset>
           <small>После входа панель разрешит доступ от хаба к портам добавленных приложений. При удалении отзовёт только свои правила.</small>
           <button type="submit" class="primary wide" name="allow_rules" value="yes" data-allow-rules>Создать и настроить правила</button>
         </div>
