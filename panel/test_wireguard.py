@@ -192,6 +192,7 @@ class PeerTests(TestCase):
         self.assertIn("?setup=wg", result.url)
         peer = WireGuardPeer.objects.get()
         self.assertTrue(peer.firewall_enabled)
+        self.assertTrue(peer.wan_guard)
         self.assertEqual(peer.rci.endpoint, source.endpoint)
         self.assertEqual(peer.rci.password, source.password)
         self.assertEqual(peer.rci.username, source.username)
@@ -508,6 +509,8 @@ class MigrationTests(TransactionTestCase):
         finally:
             executor = MigrationExecutor(connection)
             executor.migrate(executor.loader.graph.leaf_nodes())
+        peer.refresh_from_db()
+        self.assertFalse(peer.wan_guard)
         app = peer.apps.get()
         self.assertEqual((app.port, app.login_mode, app.encrypted_credentials), (8081, "manual", ""))
 

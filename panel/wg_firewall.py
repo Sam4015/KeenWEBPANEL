@@ -8,7 +8,8 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .models import ManagedPermit, WireGuardPeer
-from .wg_acl import FirewallError, RouterACL
+from .wg_acl import FirewallError, RouterACL, ensure, retire
+from .wg_wan import protect
 from .wg_removal import cleanup_profile
 from .wireguard import HubError, network, synchronize
 
@@ -30,37 +31,25 @@ def pending(peer):
             firewall_checked_at=None, firewall_message="Изменения ожидают фоновой проверки.")
 
 
-def retire(api, permit):
-    digest, linked = api.state.own(permit)
-    if linked:
-        api.change(permit, "unbind")
-    if digest:
-        api.change(permit, "remove")
-    # Keep ownership until both rule and binding are verifiably absent.
-    permit.delete()
-
-
-def ensure(api, permit):
-    digest, linked = api.state.own(permit)
-    if digest and not linked and permit.attached:
-        raise FirewallError("Привязка снята вне панели. Проверьте список на роутере.")
-    if not digest:
-        # A reboot may discard all unsaved state, including the list.
-        if permit.attached:
-            permit.attached = False
-            permit.save(update_fields=["attached"])
-        digest = api.change(permit, "create")
-    if not permit.fingerprint:
-        permit.fingerprint = digest
-        permit.save(update_fields=["fingerprint"])
-    if not linked:
-        api.change(permit, "bind")
-    if not permit.attached:
-        permit.attached = True
-        permit.save(update_fields=["attached"])
-
-
 def reconcile(peer):
+    if not (peer.wan_guard and peer.firewall_enabled and not peer.deleting):
+        return reconcile_apps(peer)
+    if (peer.tunnel[0] != "online" or not hasattr(peer, "rci") or peer.rci.status != "online"
+            or peer.rci.wg_tls_pin == "pending"):
+        return "WAN IPv4 · Ожидается вход через WireGuard. " + reconcile_apps(peer)
+
+    api = RouterACL(peer)
+    apps = reconcile_apps(peer, api)
+    try:
+        wan = protect(api)
+    except FirewallError as exc:
+        wan = f"Защита не подтверждена. {exc}"
+    except Exception:
+        wan = "Защита не подтверждена. Проверьте доступ RCI к настройкам WAN и UPnP."
+    return f"WAN IPv4 · {wan} {apps}"
+
+
+def reconcile_apps(peer, api=None):
     if not peer.deleting and peer.firewall_enabled and not hasattr(peer, "rci") and not peer.permits.exists():
         return "Настройте RCI через WireGuard."
     desired = set(peer.apps.values_list("lan_ip", "port")) if peer.firewall_enabled and not peer.deleting else set()
@@ -73,7 +62,7 @@ def reconcile(peer):
     if hasattr(peer, "rci") and peer.rci.wg_tls_pin == "pending":
         return "Ожидаем первого подключения к Keenetic по HTTPS через WireGuard."
     source = str(network()[1])
-    api = RouterACL(peer)
+    api = api or RouterACL(peer)
     # Revocations precede new access. Never silently migrate to a different
     # source or tunnel. One tuple can be shared by HTTP and HTTPS.
     for key in sorted(managed.keys() - desired):

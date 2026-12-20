@@ -22,7 +22,7 @@ from django.utils import timezone
 from panel.models import Connection, WireGuardPeer
 from panel.wireguard import HubError
 from panel.wg_transport import (SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
-                                tls_diagnostic, valid_endpoint)
+                                security_level_denied, tls_diagnostic, valid_endpoint)
 from panel.secrets import decrypt_secret
 from panel.wg_auth import keenetic_response
 
@@ -60,8 +60,7 @@ def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
     try:
         challenge_response = opener.open(auth_url, timeout=15)
     except HTTPError as error:
-        detail = error.headers.get("X-Detail", "") if error.headers else ""
-        if peer_ip and (300 <= error.code < 400 or (error.code == 403 and "0x1210" in detail)):
+        if peer_ip and (300 <= error.code < 400 or security_level_denied(error)):
             raise
         challenge_response = error
 
@@ -154,8 +153,7 @@ def probe_connection(connection, *, session=None):
         return bool(version) or not connection.wg_peer_id, str(version)[:120]
     except HTTPError as error:
         if connection.wg_peer_id:
-            detail = error.headers.get("X-Detail", "") if error.headers else ""
-            if error.code == 403 and "0x1210" in detail:
+            if security_level_denied(error):
                 connection.diagnostic_message = (
                     "Keenetic отклонил HTTP (403/0x1210). Выберите «Перейти на HTTPS» в разделе WireGuard."
                     if endpoint.scheme == "http" else

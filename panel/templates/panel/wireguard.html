@@ -54,6 +54,14 @@
     <details class="wg-firewall" id="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
       <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>
       <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Сверка при изменениях и каждые 180 минут. Ручные правила сохраняются.</p>
+      {% if peer.wan_guard %}
+        <p><strong>Внешний доступ · IPv4</strong></p>
+        {% if peer.firewall_enabled %}
+          <small>Панель проверяет запреты на вход по HTTP и HTTPS для текущего адреса провайдера. При смене IP и после перезагрузки нужна повторная проверка. IPv6 проверьте отдельно.</small>
+        {% else %}
+          <small>Проверка WAN выключена. Уже созданные запреты остаются на роутере. При включении панель попытается закрыть прямой доступ по внешнему IPv4.</small>
+        {% endif %}
+      {% endif %}
       <p role="status" data-rules-note{% if not peer.firewall_message %} hidden{% endif %}><span data-live="rules">{{ live.fields.rules }}</span><small data-live="rules_checked">{{ live.fields.rules_checked }}</small></p>
       {% if peer.permits.exists %}
         <details><summary>Списки под контролем панели</summary>
@@ -61,13 +69,13 @@
         </details>
       {% endif %}
       {% if peer.firewall_enabled %}
-        <form method="post" action="{% url 'wg_action' router.pk 'firewall-off' %}" onsubmit="return confirm('Отключить автоматизацию и отозвать разрешения панели?')">{% csrf_token %}
+        <form method="post" action="{% url 'wg_action' router.pk 'firewall-off' %}" onsubmit="return confirm('Отключить автоматизацию и отозвать разрешения панели?{% if peer.wan_guard %} Запреты WAN останутся на роутере.{% endif %}')">{% csrf_token %}
           <button class="secondary" name="confirm" value="firewall-off">Отключить и отозвать правила</button>
         </form>
       {% elif peer.permits.exists %}
         <p>Оставьте туннель и RCI включёнными до завершения отзыва.</p>
       {% elif peer.rci.endpoint|slice:":8" == "https://" or peer.rci and peer.firewall_http %}
-        <form method="post" action="{% url 'wg_action' router.pk 'firewall-on' %}" onsubmit="return confirm('Разрешить панели изменять межсетевой экран этого роутера для всех добавленных приложений?')">{% csrf_token %}
+        <form method="post" action="{% url 'wg_action' router.pk 'firewall-on' %}" onsubmit="return confirm('Разрешить панели изменять межсетевой экран этого роутера для всех добавленных приложений?{% if peer.wan_guard %} Панель также попытается закрыть прямой вход по внешнему IPv4.{% endif %}')">{% csrf_token %}
           <button class="secondary" name="confirm" value="firewall-on">Включить управление правилами</button>
         </form>
       {% else %}

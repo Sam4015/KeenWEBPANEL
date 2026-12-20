@@ -50,6 +50,7 @@ class AutoRCITests(TestCase):
         self.assertEqual(c.endpoint, "https://10.77.0.2:443")
         self.assertEqual(c.wg_tls_pin, "pending")
         self.assertTrue(self.peer.firewall_enabled)
+        self.assertTrue(self.peer.wan_guard)
         self.assertIsNone(router_endpoint(self.peer))
         self.assertNotIn("private-login", c.password)
         self.assertEqual(decrypt_secret(c.password.removeprefix("fernet$")), "private-login")
@@ -185,6 +186,102 @@ class AutoRCITests(TestCase):
             c = Connection.objects.get()
             self.assertEqual((c.status, c.endpoint), ("online", "https://192.168.1.1:443"))
             self.assertEqual(set(server.destinations), {("192.168.1.1", 443)})
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_reports_http_policy_when_https_and_lan_unreachable(self):
+        self.create(wg_lan="192.168.1.1", wg_http="on")
+        self.online()
+        def deny(handler):
+            handler.server.requests.append((handler.path, handler.headers.get("Authorization")))
+            handler.send_response(403)
+            handler.send_header("X-Detail", "0x1210, insufficient security level; secret-content")
+            handler.end_headers()
+
+        with tls_router(plain=True) as server, patch.object(Keenetic, "do_GET", deny):
+            server.unreachable = {(self.peer.ip, 443), ("192.168.1.1", 443), ("192.168.1.1", 80)}
+            call_command("wg_check")
+            c = Connection.objects.get()
+            self.assertEqual((c.status, c.wg_tls_pin), ("offline", "pending"))
+            self.assertFalse(c.wg_peer.firewall_http)
+            self.assertEqual(server.requests, [("/auth", None)])
+            self.assertNotIn("secret-content", c.diagnostic_message)
+            self.assertIn("403/0x1210", c.diagnostic_message)
+            self.assertLessEqual(len(c.diagnostic_message), Connection._meta.get_field("diagnostic_message").max_length)
+            page = self.client.get(self.access, secure=True)
+            data = dict(access="local", binding=page.context["local_binding"], wg_lan="192.168.1.1", wg_http="on")
+            page = self.client.post(self.access, data, secure=True)
+            self.assertContains(page, "403/0x1210")
+            self.assertNotContains(page, "secret-content")
+            self.assertEqual(server.requests, [("/auth", None)] * 2)
+
+        # A later manual refresh should enrol the original peer once its policy permits login.
+        with tls_router(plain=True) as server:
+            server.unreachable = {(self.peer.ip, 443), ("192.168.1.1", 443)}
+            refresh_connection(Connection.objects.get())
+            c = Connection.objects.get()
+            self.assertEqual((c.status, c.endpoint), ("online", f"http://{self.peer.ip}:80"))
+            self.assertNotIn("0x1210", c.diagnostic_message)
+            self.assertEqual(set(server.slots), {self.peer.ip})
+            self.assertEqual({host for _, host in server.requests}, {self.peer.ip + ":80"})
+
+    def test_auto_does_not_infer_http_policy_from_unrelated_403(self):
+        self.create(wg_http="on")
+        self.online()
+
+        def deny(handler):
+            handler.server.requests.append((handler.path, handler.headers.get("Authorization")))
+            handler.send_response(403)
+            handler.send_header("X-Detail", "0x12101, unrelated error")
+            handler.end_headers()
+
+        with tls_router(plain=True) as server, patch.object(Keenetic, "do_GET", deny):
+            server.unreachable = {(self.peer.ip, 443)}
+            refresh_connection(Connection.objects.get())
+            c = Connection.objects.get()
+            self.assertNotIn("0x1210", c.diagnostic_message)
+            self.assertEqual(c.status, "offline")
+            self.assertEqual(server.requests, [("/auth", None)])
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_auto_policy_denial_does_not_mask_confirmed_lan_success(self):
+        self.create(wg_lan="192.168.1.1", wg_http="on")
+        self.online()
+        normal = Keenetic.do_GET
+
+        def handle(handler):
+            if handler.headers["Host"] != self.peer.ip + ":80":
+                return normal(handler)
+            handler.send_response(403)
+            handler.send_header("X-Detail", "0x1210, insufficient security level")
+            handler.end_headers()
+
+        with tls_router(plain=True) as server, patch.object(Keenetic, "do_GET", handle):
+            server.unreachable = {(self.peer.ip, 443), ("192.168.1.1", 443)}
+            call_command("wg_check")
+            c = Connection.objects.get()
+            self.assertEqual((c.status, c.endpoint), ("online", "http://192.168.1.1:80"))
+            self.assertEqual(set(host for _, host in server.requests), {"192.168.1.1:80"})
+
+    def test_auto_preserves_sni_assistance_on_http_policy_denial(self):
+        self.create(wg_http="on")
+        self.online()
+        error = ssl.SSLError()
+        error.reason = "TLSV1_UNRECOGNIZED_NAME"
+
+        def deny(handler):
+            handler.send_response(403)
+            handler.send_header("X-Detail", "0x1210")
+            handler.end_headers()
+
+        with tls_router(plain=True), patch("panel.wg_transport.initial_tls", side_effect=error), patch.object(
+                Keenetic, "do_GET", deny):
+            call_command("wg_check")
+        c = Connection.objects.get()
+        self.assertIn("403/0x1210", c.diagnostic_message)
+        self.assertIn("SNI", c.diagnostic_message)
+        self.assertLessEqual(len(c.diagnostic_message), Connection._meta.get_field("diagnostic_message").max_length)
+        self.assertTrue(self.client.get(self.access, secure=True).context["need_domain"])
+        self.assertTrue(self.client.get(self.path, secure=True).context["pairing"])
 
     def test_auto_http_unknown_service_does_not_receive_a_login(self):
         self.create(wg_http="on")

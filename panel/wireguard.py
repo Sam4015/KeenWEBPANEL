@@ -136,7 +136,7 @@ def change(router, operation):
     peer = WireGuardPeer.objects.filter(router=router).first()
     if operation == "create" and not peer:
         allocate(router)
-        peer = WireGuardPeer(router=router)
+        peer = WireGuardPeer(router=router, wan_guard=True)
         new_keys(peer)
         peer.save()
         return peer

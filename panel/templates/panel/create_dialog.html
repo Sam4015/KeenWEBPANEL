@@ -36,7 +36,7 @@
         <small data-tunnel-only>Без пароля создадим только туннель.</small>
         <div data-managed-setup hidden>
           <fieldset class="local-access">{% include "panel/ip_choices.html" with choices=wg_local_form creating=True %}</fieldset>
-          <small>После входа панель разрешит доступ от хаба к портам добавленных приложений. При удалении отзовёт только свои правила.</small>
+          <small>Панель разрешит хабу доступ к приложениям и проверит, можно ли закрыть прямой вход по внешнему IPv4. Это может отключить вход через домен провайдера. Запреты останутся при удалении клиента.</small>
           <button type="submit" class="primary wide" name="allow_rules" value="yes" data-allow-rules>Создать и настроить правила</button>
         </div>
       </fieldset>

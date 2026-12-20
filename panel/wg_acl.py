@@ -1,7 +1,7 @@
 """Small WireGuard RCI adapter for application firewall rules.
 
-Only fixed commands, validated numeric addresses, generated ACL names and
-the interface identified by the peer's VPN address cross the parse boundary.
+Commands use validated numeric addresses, generated ACL names and either
+the peer interface or a separately verified upstream interface.
 """
 import hashlib
 import json
@@ -10,12 +10,15 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from urllib.request import Request
 
+from .models import WanDeny
 from .management.commands.check_status import _interface_records, connection_opener
 from .wg_transport import router_endpoint, target
 from .wireguard import HubError
 
 LIMIT = 2 * 1024 * 1024
 MASK = "255.255.255.255"
+ANY = "0.0.0.0"
+UPLINK = re.compile(r"(?:PPPoE|PPTP|L2TP|UsbModem|UsbQmi|UsbLte|UsbEthernet|(?:Gigabit|Fast)?Ethernet)\d{1,5}(?:/Vlan\d{1,4})?", re.ASCII)
 INVALID = "Не удалось проверить правила и привязки RCI. Изменения остановлены."
 CONFLICT = "Правило или привязка изменены. Проверьте список на роутере."
 
@@ -33,10 +36,10 @@ def rejected(value):
     return False
 
 
-def exact(row, source, destination, port):
-    return (row.get("action") == "permit" and row.get("protocol") == "tcp"
+def exact(row, source, destination, port, *, deny=False):
+    return (row.get("action") == ("deny" if deny else "permit") and row.get("protocol") == "tcp"
             and row.get("source") == source and row.get("destination") == destination
-            and row.get("source-mask") == row.get("destination-mask") == MASK
+            and row.get("source-mask") == (ANY if deny else MASK) and row.get("destination-mask") == MASK
             and row.get("dst-port-operator") == "eq" and str(row.get("destination-port")) == str(port)
             and row.get("disable", False) is False
             and not any(row.get(k) for k in ("source-port", "src-port-operator", "source-end-port",
@@ -106,16 +109,20 @@ class Snapshot:
 
     def own(self, permit):
         label = permit.label
-        if (permit.device != self.device or not re.fullmatch(r"KPW[0-9A-F]{12}", label)
-                or not 1 <= permit.port <= 65535):
+        deny = isinstance(permit, WanDeny)
+        if deny:
+            valid = UPLINK.fullmatch(permit.device) and re.fullmatch(r"KPD[0-9A-F]{12}", label)
+        else:
+            valid = permit.device == self.device and re.fullmatch(r"KPW[0-9A-F]{12}", label)
+        if not valid or not 1 <= permit.port <= 65535:
             raise FirewallError(CONFLICT)
         rows = [r for r in self.rows if r["acl"].upper() == label]
         links = [(key, v) for key, values in self.groups.items() for v in values if v.upper() == label]
         if not rows and not links:
             return "", False
         if (len(rows) != 1 or rows[0]["acl"] != label or rows[0].get("description")
-                or not exact(rows[0], permit.source, permit.destination, permit.port)
-                or (links and links != [((self.device, "in"), label)])):
+                or not exact(rows[0], ANY if deny else permit.source, permit.destination, permit.port, deny=deny)
+                or (links and links != [((permit.device, "in"), label)])):
             raise FirewallError(CONFLICT)
         digest = hashlib.sha256(json.dumps(rows[0], sort_keys=True).encode()).hexdigest()
         if permit.fingerprint and digest != permit.fingerprint:
@@ -165,7 +172,9 @@ class RouterACL:
         if not isinstance(rows, list) or not all(
                 isinstance(r, dict) and isinstance(r.get("acl"), str) and r["acl"] for r in rows):
             raise FirewallError("Неизвестный формат правил IPv4 в RCI. Изменения остановлены.")
-        groups = bindings(self.request("show/rc/interface"), self.device)
+        config = self.request("show/rc/interface")
+        groups = bindings(config, self.device)
+        self.ip_interfaces = {name for name, iface in config.items() if isinstance(iface.get("ip"), dict)}
         if not rows and groups:
             raise FirewallError("RCI вернул пустой список правил при наличии привязок. Изменения остановлены.")
         if not set(groups.get((self.device, "in"), [])).issubset({r["acl"] for r in rows}):
@@ -183,9 +192,11 @@ class RouterACL:
         before = self.state
         label = permit.label
         digest, linked = before.own(permit)
-        binding = f"interface {self.device} ip access-group {label} in"
+        binding = f"interface {permit.device} ip access-group {label} in"
         if operation == "create" and not digest:
-            command = (f"access-list {label} permit tcp {IPv4Address(permit.source)} {MASK} "
+            rule = (f"deny tcp {ANY} {ANY}" if isinstance(permit, WanDeny)
+                    else f"permit tcp {IPv4Address(permit.source)} {MASK}")
+            command = (f"access-list {label} {rule} "
                        f"{IPv4Address(permit.destination)} {MASK} port eq {int(permit.port)}")
         elif operation == "bind" and digest and not linked:
             command = binding
@@ -213,3 +224,35 @@ class RouterACL:
                 or (digest and current and digest != current)):
             raise FirewallError("Изменение не подтверждено. Проверьте права RCI и правила на роутере.")
         return current
+
+
+def retire(api, permit):
+    digest, linked = api.state.own(permit)
+    if linked:
+        api.change(permit, "unbind")
+    if digest:
+        api.change(permit, "remove")
+    # Keep ownership until both rule and binding are verifiably absent.
+    permit.delete()
+
+
+def ensure(api, permit, *, before_bind=None):
+    digest, linked = api.state.own(permit)
+    if digest and not linked and permit.attached:
+        raise FirewallError("Привязка снята вне панели. Проверьте список на роутере.")
+    if not digest:
+        # A reboot may discard all unsaved state, including the list.
+        if permit.attached:
+            permit.attached = False
+            permit.save(update_fields=["attached"])
+        digest = api.change(permit, "create")
+    if not permit.fingerprint:
+        permit.fingerprint = digest
+        permit.save(update_fields=["fingerprint"])
+    if not linked:
+        if before_bind:
+            before_bind()
+        api.change(permit, "bind")
+    if not permit.attached:
+        permit.attached = True
+        permit.save(update_fields=["attached"])

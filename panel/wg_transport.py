@@ -166,7 +166,8 @@ def fingerprint(der):
 
 
 SNI_REQUIRED = "Keenetic требует имя сертификата (SNI). В настройках доступа проверьте другой IP или укажите имя сертификата."
-SNI_MESSAGES = (SNI_REQUIRED, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
+SNI_HTTP_DENIED = "HTTPS требует имя сертификата (SNI). Роутер запретил HTTP через WireGuard (403/0x1210). Укажите имя сертификата."
+SNI_MESSAGES = (SNI_REQUIRED, SNI_HTTP_DENIED, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
 
 
 def tls_diagnostic(error):
@@ -252,6 +253,15 @@ def unavailable(error):
             or tls_diagnostic(error) == SNI_REQUIRED)
 
 
+def security_level_denied(error):
+    detail = (error.headers or {}).get("X-Detail", "")
+    return error.code == 403 and detail.partition(",")[0].strip().lower() == "0x1210"
+
+
+class HTTPPolicyDenied(HubError):
+    """The router answered /auth but did not permit HTTP on this interface."""
+
+
 def http_challenge(peer, lan):
     """Unauthenticated GET only. Never send a password to an arbitrary web server."""
     origin = target(peer, "http", 80, lan)
@@ -262,6 +272,10 @@ def http_challenge(peer, lan):
     except HTTPError as error:
         with error:
             headers = error.headers or {}
+            if security_level_denied(error):
+                raise HTTPPolicyDenied(
+                    "Роутер запретил HTTP через WireGuard (403/0x1210). Проверьте «Пользователи и доступ» и настройки HTTPS."
+                ) from None
             if error.code == 429:
                 raise HubError("Слишком много запросов (HTTP 429). Повторите проверку позже.") from None
             return error.code == 401 and (
@@ -293,9 +307,18 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
                 if tls_diagnostic(error) == SNI_REQUIRED:
                     first = error
         if wg_auto_http:
+            denied = None
             for address in (["", wg_auto_lan] if wg_auto_lan else [""]):
-                if http_challenge(peer, address):
-                    return target(peer, "http", 80, address), ""
+                try:
+                    if http_challenge(peer, address):
+                        return target(peer, "http", 80, address), ""
+                except HTTPPolicyDenied as error:
+                    # An explicitly approved second address may still work.
+                    denied = error
+            if denied:
+                if tls_diagnostic(first) == SNI_REQUIRED:
+                    raise HTTPPolicyDenied(SNI_HTTP_DENIED) from None
+                raise denied
             if tls_diagnostic(first) != SNI_REQUIRED:
                 raise HubError("HTTPS недоступен. Роутер не подтвердил возможность входа по HTTP. "
                                "Проверьте доступ из туннеля.") from None

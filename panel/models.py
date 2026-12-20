@@ -75,6 +75,8 @@ class WireGuardPeer(models.Model):
     profile_cleanup = models.CharField(max_length=16, choices=RemovalResult.choices, blank=True, editable=False)
     firewall_http = models.BooleanField(default=False, editable=False)
     firewall_enabled = models.BooleanField(default=False)
+    # Legacy peers never acquire WAN write permissions during an upgrade.
+    wan_guard = models.BooleanField(default=False, editable=False)
     firewall_message = models.CharField(max_length=500, blank=True)
     firewall_checked_at = models.DateTimeField(null=True)
     handshake = models.DateTimeField(null=True)
@@ -120,6 +122,22 @@ class ManagedPermit(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["peer", "destination", "port"], name="unique_managed_permit"),
+        ]
+
+
+class WanDeny(models.Model):
+    """Separate ownership. Removing a peer must never open the router to the internet."""
+    peer = models.ForeignKey(WireGuardPeer, on_delete=models.CASCADE, related_name="wan_denies")
+    label = models.CharField(max_length=15, unique=True)
+    device = models.CharField(max_length=48)
+    destination = models.GenericIPAddressField(protocol="IPv4")
+    port = models.PositiveIntegerField()
+    attached = models.BooleanField(default=False)
+    fingerprint = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["peer", "device", "destination", "port"], name="unique_wan_deny"),
         ]
 
 

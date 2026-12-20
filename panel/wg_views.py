@@ -25,7 +25,7 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
 from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
-from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_MESSAGES, SNI_REQUIRED, app_target, auto_endpoint,
+from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_MESSAGES, app_target, auto_endpoint,
                            choose_access, initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
                            tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
@@ -340,7 +340,7 @@ def access(request, pk):
                     context["replace_login"] = True
                 if local and "403/0x1210" in detail and profile["endpoint"].startswith("http://"):
                     detail = "Роутер запретил HTTP через WireGuard (403/0x1210). Используйте HTTPS."
-                if detail == SNI_REQUIRED:
+                if detail in SNI_MESSAGES:
                     context["need_domain"] = True
                     context["local_router"] = lan_address(peer.ip)
                     if local and profile["endpoint"].startswith("https://"):

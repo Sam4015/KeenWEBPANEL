@@ -220,9 +220,10 @@ class WireGuardHTTPSTests(TestCase):
 
     def test_http_insufficient_security_level(self):
         c = self.save(scheme="http", hostname="", internal="on", port=80)
-        with patch("panel.management.commands.check_status.connection_opener") as factory:
-            factory.return_value.open.side_effect = HTTPError(
-                c.endpoint, 403, "", {"X-Detail": "0x1210, insufficient security level"}, None)
-            refresh_connection(c)
-        self.assertIn("0x1210", c.diagnostic_message)
-        self.assertIn("HTTPS", c.diagnostic_message)
+        for detail, expected in (("0x1210, insufficient security level", "HTTPS"),
+                                 ("0X1210", "HTTPS"), ("0x12101, unrelated", "права пользователя")):
+            with self.subTest(detail=detail), patch("panel.management.commands.check_status.connection_opener") as factory:
+                factory.return_value.open.side_effect = HTTPError(c.endpoint, 403, "", {"X-Detail": detail}, None)
+                refresh_connection(c)
+                self.assertIn(expected, c.diagnostic_message)
+                self.assertEqual("0x1210" in c.diagnostic_message, expected == "HTTPS")

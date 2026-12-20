@@ -558,6 +558,11 @@ def connection_check(request, pk, connection_pk):
         if request.POST.get("return_to") == "clients":
             return redirect("clients")
         return redirect("router", pk=pk)
+    if (connection.wg_peer_id and connection.status == Connection.Status.ONLINE
+            and connection.wg_peer.router_id == pk and connection.wg_peer.wan_guard
+            and connection.wg_peer.firewall_enabled and not connection.wg_peer.deleting):
+        wg_firewall.pending(connection.wg_peer)
+        transaction.on_commit(lambda: wg_health.enqueue(wg_firewall.sync_firewalls, connection.wg_peer_id))
     if request.headers.get("Accept") == "application/json":
         return JsonResponse({"status": connection.status})
     if connection.status == Connection.Status.ONLINE:
