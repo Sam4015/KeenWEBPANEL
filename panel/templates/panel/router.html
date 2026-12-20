@@ -52,6 +52,20 @@
       {% else %}
         <a class="primary wide" href="#channels">Настроить доступ</a>
       {% endif %}
+      {% if pairing %}
+        {% if setup_wg %}
+          <form method="post" action="{% url 'wg_access' router.pk %}" hidden
+                data-wg-pair="{{ pairing.fingerprint }}" data-vpn="{{ pairing.ip }}">
+            {% csrf_token %}
+            <input type="hidden" name="access" value="pair">
+            <input type="hidden" name="binding" value="{{ pairing.binding }}">
+            <input type="hidden" name="hostname">
+          </form>
+          <small role="status" data-pair-status>Роутер запросил имя сертификата. Нажмите «Проверить настройки доступа» и вставьте HTTPS-ссылку на роутер или ответ show acme.</small>
+        {% else %}
+          <a class="secondary wide" href="?setup=wg" data-wg-assist hidden>Подключить с помощником браузера</a>
+        {% endif %}
+      {% endif %}
       <div class="between check-row">
         {% include "panel/check.html" with origin="router" %}
         <small data-live="checked">{% if peer %}{{ live.fields.checked }}{% elif checked %}Проверено {{ checked.checked_at|date:"d.m H:i" }}{% endif %}</small>

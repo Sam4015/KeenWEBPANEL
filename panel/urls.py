@@ -196,6 +196,7 @@ def router_detail(request, pk):
     if not info["wg_connection"]:
         info["rci_sources"] = [option for _, option in wg_setup.source_options(connections, info["peer"])]
     info["setup_wg"] = request.GET.get("setup") == "wg"
+    info["pairing"] = wg_setup.pairing(info["peer"], info["wg_connection"])
     try:
         wg_network = wireguard.network() if settings.WG_ENDPOINT else None
     except wireguard.HubError:

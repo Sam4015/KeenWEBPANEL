@@ -1,4 +1,5 @@
 """Automatic HTTPS, including first contact, migration and certificate rotation."""
+import hashlib
 import ssl
 from datetime import timedelta
 from pathlib import Path
@@ -300,6 +301,82 @@ class AutoRCITests(TestCase):
         self.assertEqual(c.interfaces_data[0]["name"], "Home")
         self.assertTrue(c.wg_peer.firewall_enabled)
         self.assertEqual(self.peer.router.connections.count(), 1)
+
+    def setup_pair(self):
+        self.create(allow_rules="yes")
+        self.online()
+        self.options = dict(secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+        self.device = "0" * 24 + ".netcraze.io"
+        self.assertNotContains(self.client.get(self.path + "?setup=wg", **self.options), "data-wg-pair")
+        self.server = self.enterContext(tls_router(require_sni=True, hostname=self.device))
+        call_command("wg_check")
+        self.assertFalse(self.server.requests)
+        self.server.destinations.clear()
+        self.assertNotContains(self.client.get(self.path, **self.options), "data-wg-pair")
+        card = self.client.get(self.path + "?setup=wg", **self.options)
+        self.assertContains(card, "data-wg-pair")
+        self.assertNotContains(card, self.peer.public)
+        self.assertNotContains(card, self.peer.encrypted_key)
+        self.assertNotContains(card, "private-login")
+        data = card.context["pairing"]
+        self.assertEqual(data["ip"], self.peer.ip)
+        self.assertEqual(data["fingerprint"], hashlib.sha256(self.peer.public.encode()).hexdigest())
+        return {"access": "pair", "binding": data["binding"], "hostname": self.device}
+
+    def test_local_certificate_link_only_for_configured_lan_after_sni(self):
+        self.create()
+        with override_settings(WG_LAN_SLOTS=1, WG_LAN_IP="192.168.10.1"):
+            self.assertNotContains(self.client.get(self.access, secure=True), "/rci/show/acme")
+            Connection.objects.update(diagnostic_message=SNI_REQUIRED)
+            page = self.client.get(self.access, secure=True)
+            self.assertContains(page, 'href="http://192.168.10.1/rci/show/acme"')
+            self.assertContains(page, 'rel="noopener noreferrer"')
+            with override_settings(WG_LAN_IP="127.0.0.1"):
+                self.assertNotContains(self.client.get(self.access, secure=True), "/rci/show/acme")
+
+    def test_strict_sni_paired_via_local_browser_after_config_import(self):
+        post = self.setup_pair()
+        result = self.client.post(self.access, post, **self.options)
+        self.assertRedirects(result, self.path, fetch_redirect_response=False)
+        self.assertEqual(set(self.server.destinations), {(self.peer.ip, 443)})
+        self.assertEqual(self.server.requests, [(p, self.device + ":443") for p in ["/auth", "/auth", *DIAGNOSTICS]])
+        c = Connection.objects.get()
+        self.assertEqual((c.endpoint, c.wg_tls_pin, c.status), ("https://" + self.device + ":443", "", "online"))
+        self.assertTrue(c.wg_peer.firewall_enabled)
+        page = self.client.get(self.path + "?setup=wg", **self.options)
+        self.assertNotContains(page, "data-wg-pair")
+        self.assertContains(page, "Открыть Keenetic")
+        self.assertContains(page, "Hopper (KN-3811)")
+        self.server.destinations.clear()
+        self.client.post(self.access, post, **self.options)
+        self.assertFalse(self.server.destinations)
+
+    def test_pair_only_current_profile_trusted_host_owner_and_device_name(self):
+        post = self.setup_pair()
+        for change in ({"binding": ""}, {"binding": "другое"}, {"hostname": "test.example.org"},
+                       {"hostname": "https://" + self.device}, {"hostname": self.device + ":443"}):
+            self.client.post(self.access, {**post, **change}, **self.options)
+        self.client.post(self.access, post, secure=True)
+        self.client.force_login(User.objects.create_user(username="other"))
+        self.assertEqual(self.client.post(self.access, post, **self.options).status_code, 404)
+        self.client.force_login(self.owner)
+        WireGuardPeer.objects.update(handshake=timezone.now() - timedelta(minutes=5))
+        self.client.post(self.access, post, **self.options)
+        self.online()
+        Connection.objects.update(username="other")
+        self.client.post(self.access, post, **self.options)
+        self.assertFalse(self.server.destinations)
+        self.assertEqual(Connection.objects.get().wg_tls_pin, "pending")
+
+    def test_pair_rejects_bad_certificate_and_preserves_pending_profile(self):
+        post = self.setup_pair()
+        post["hostname"] = "1" * 24 + ".keenetic.io"
+        self.server.aliases = {post["hostname"]}
+        page = self.client.post(self.access, post, **self.options)
+        self.assertContains(page, "Сертификат HTTPS")
+        self.assertNotContains(page, "private-login")
+        self.assertFalse(self.server.requests)
+        self.assertEqual(Connection.objects.get().wg_tls_pin, "pending")
 
     def check_default_domain(self, suffix):
         # Synthetic device name. Never use a real router identifier or public DNS.

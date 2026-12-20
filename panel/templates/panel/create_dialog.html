@@ -30,10 +30,13 @@
       <button type="button" class="back-link" data-prev>← Изменить способ</button>
       <h3 data-setup-title></h3>
       <fieldset data-wg-intro disabled>
-        <p>Введите данные роутера один раз. После импорта конфига панель сама подключится через WireGuard.</p>
+        <p>Введите данные Keenetic, затем импортируйте конфиг и включите туннель на роутере.</p>
         {{ wg_login_form.as_p }}
-        <small>Без пароля создадим только туннель. Если Keenetic потребует имя сертификата, его можно указать в карточке.</small>
-        {% include "panel/rule_consent.html" %}
+        <small data-tunnel-only>Без пароля создадим только туннель.</small>
+        <div data-managed-setup hidden>
+          <small>После входа панель разрешит доступ от хаба к портам добавленных приложений. При удалении отзовёт только свои правила.</small>
+          <button type="submit" class="primary wide" name="allow_rules" value="yes" data-allow-rules>Создать и настроить правила</button>
+        </div>
       </fieldset>
       <fieldset data-https-fields disabled>
         {{ form.method }}
@@ -42,7 +45,7 @@
         <p data-login>{{ form.username.label_tag }}{{ form.username }}{{ form.username.errors }}</p>
         <p>{{ form.password.label_tag }}{{ form.password }}{{ form.password.errors }}</p>
       </fieldset>
-      <button class="primary wide" type="submit">Создать клиента</button>
+      <button class="primary wide" type="submit" data-standard-create>Создать клиента</button>
     </div>
     {% endif %}
   </form>

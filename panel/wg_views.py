@@ -25,7 +25,7 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
 from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
-from .wg_transport import (ROUTER_MODES, SNI_REQUIRED, app_target, initial_tls, read_peer_pin, router_autologin,
+from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_REQUIRED, app_target, initial_tls, read_peer_pin, router_autologin,
                            router_endpoint, tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
 
@@ -222,7 +222,14 @@ def access(request, pk):
     saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
     pinned = bool(current and valid_pin(current.wg_tls_pin))
     action = request.POST.get("access")
-    named = action in ("domain", "domain_login")
+    if action == "pair":
+        pairing = wg_setup.pairing(peer, current)
+        if (not pairing or not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST
+                or not DEVICE_NAME.fullmatch(request.POST.get("hostname", ""))
+                or not secrets.compare_digest(request.POST.get("binding", "").encode(), pairing["binding"].encode())):
+            messages.error(request, "Не удалось подтвердить подключение. Обновите карточку и проверьте туннель.")
+            return redirect("router", pk=pk)
+    named = action in ("domain", "domain_login", "pair")
     form = wg_setup.RouterLogin(request.POST if action in ("password", "domain_login") else None,
                                  initial={"wg_username": (current and current.username) or "admin"})
     context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,
@@ -234,6 +241,13 @@ def access(request, pk):
             request.POST if named else None, initial={"hostname": suggested_hostname(peer)})
         context["need_domain"] = named or current.diagnostic_message == SNI_REQUIRED
         context["replace_login"] = action == "domain_login"
+        if settings.WG_LAN_SLOTS and context["need_domain"]:
+            try:
+                slot(peer.ip)  # Only offer the configured, validated private LAN address.
+            except HubError:
+                pass
+            else:
+                context["local_router"] = settings.WG_LAN_IP
 
     def show():
         return render(request, "panel/access.html", context)

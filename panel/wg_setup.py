@@ -1,4 +1,5 @@
 """Set up WireGuard management from new credentials or a saved connection on the same router."""
+import hashlib
 from urllib.parse import urlsplit
 
 from django import forms
@@ -8,7 +9,7 @@ from django.views.decorators.debug import sensitive_variables
 from .client_summary import https_origin
 from .models import Connection
 from .secrets import encrypt_secret
-from .wg_transport import auto_endpoint
+from .wg_transport import SNI_REQUIRED, auto_endpoint
 from .wireguard import HubError
 
 
@@ -27,6 +28,24 @@ class RouterLogin(forms.Form):
 def auto_profile(peer, credentials, pin="pending"):
     return dict(router=peer.router, wg_peer=peer, name=peer.router.name, method=Connection.Method.VPN,
                 endpoint=auto_endpoint(peer), wg_tls_pin=pin, **credentials)
+
+
+def pairing(peer, current):
+    """Offer the local helper only after this specific tunnel rejected bare TLS."""
+    if (not current or not peer or peer.deleting or peer.tunnel[0] != "online"
+            or current.router_id != peer.router_id or current.wg_peer_id != peer.pk
+            or current.endpoint != auto_endpoint(peer) or current.wg_tls_pin != "pending"
+            or current.status != "offline" or current.diagnostic_message != SNI_REQUIRED
+            or not current.password.startswith("fernet$")):
+        return None
+    # Bind the form to one checked profile. Do not expose keys or credentials.
+    binding = (peer.router_id, peer.pk, peer.ip, peer.public, current.pk, current.checked_at,
+               current.username, current.password, current.auth_method)
+    return {
+        "ip": peer.ip,
+        "fingerprint": hashlib.sha256(peer.public.encode()).hexdigest(),
+        "binding": salted_hmac("wg-pair", repr(binding), algorithm="sha256").hexdigest(),
+    }
 
 
 def source_options(connections, peer):

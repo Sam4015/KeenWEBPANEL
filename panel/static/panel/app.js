@@ -1,13 +1,30 @@
 // Extract only the device name locally. Never submit the full ACME response.
 document.querySelector("input[data-acme]")?.addEventListener("paste", event => {
   const text = event.clipboardData?.getData("text/plain").trim();
-  if (!text || !text.startsWith("{")) return;
-  event.preventDefault();
+  if (!text) return;
   const field = event.currentTarget;
+  if (/^https?:/i.test(text)) {
+    event.preventDefault();
+    field.value = "";
+    field.setCustomValidity("Нужен адрес HTTPS с доменным именем или ответ show acme.");
+    try {
+      const url = new URL(text);
+      if (url.protocol === "https:" && !url.port && !url.username && !url.password
+          && /^[a-z0-9.-]+\.[a-z]{2,63}$/i.test(url.hostname)) {
+        field.value = url.hostname;
+        field.setCustomValidity("");
+      }
+    } catch {}
+    field.reportValidity();
+    return;
+  }
+  if (!text.startsWith("{")) return;
+  event.preventDefault();
   field.value = "";
   field.setCustomValidity("Не найдено служебное имя. Вставьте значение default-domain.");
   try {
-    const acme = JSON.parse(text).acme;
+    const data = JSON.parse(text);
+    const acme = data.acme ?? data;
     const name = acme?.["default-domain"];
     if (typeof name === "string" && /^[a-f0-9]{24}\.(keenetic|netcraze)\.io$/i.test(name)
         && acme["default-domain-certificate-valid"] !== false) {
@@ -101,6 +118,17 @@ if (clientDialog) {
     username.required = !token;
     password.labels[0].textContent = token ? "Токен доступа" : "Пароль Keenetic";
   }
+  function setupActions() {
+    const managed = form.elements.via.value === "wg" && !!form.elements.wg_password?.value;
+    form.querySelector("[data-managed-setup]").hidden = !managed;
+    form.querySelector("[data-allow-rules]").disabled = !managed;
+    form.querySelector("[data-tunnel-only]").hidden = managed;
+    const standard = form.querySelector("[data-standard-create]");
+    standard.textContent = managed ? "Создать без управления правилами" : "Создать клиента";
+    standard.classList.toggle("primary", !managed);
+    standard.classList.toggle("text-btn", managed);
+  }
+  form.elements.wg_password?.addEventListener("input", setupActions);
   function showStep(next) {
     const wg = form.elements.via.value === "wg";
     if (!first) return;
@@ -109,7 +137,7 @@ if (clientDialog) {
     https.disabled = https.hidden = !next || wg;
     const intro = form.querySelector("[data-wg-intro]");
     intro.hidden = intro.disabled = !next || !wg;
-    if (form.elements.allow_rules) form.elements.allow_rules.disabled = !next || !wg;
+    setupActions();
     form.querySelector("[data-setup-title]").textContent = (wg ? "WireGuard" : "HTTPS") + " · " + name.value;
     showCredentials();
     clientDialog.scrollTop = 0;
@@ -125,19 +153,31 @@ if (clientDialog) {
     password.value = "";
     showCredentials();
   });
+  form.addEventListener("keydown", event => {
+    if (!first || event.isComposing || event.key !== "Enter" || event.target.tagName !== "INPUT") return;
+    event.preventDefault();
+    if (!first.hidden) return proceed();
+    const allow = form.querySelector("[data-allow-rules]");
+    // Never opt into router changes by submitting implicitly from a password field.
+    if (!allow.disabled) allow.focus();
+    else form.requestSubmit(form.querySelector("[data-standard-create]"));
+  });
   form.addEventListener("submit", event => {
     if (!first) return;
     if (!first.hidden) {
       event.preventDefault();
       proceed();
     } else {
-      form.querySelector("[type=submit]").disabled = true;
+      // Keep the clicked submitter enabled so only its explicit consent is posted.
+      if (form.dataset.submitting) event.preventDefault();
+      else form.dataset.submitting = "true";
     }
   });
   document.querySelectorAll("[data-open-client-dialog]").forEach(button => button.addEventListener("click", () => {
     showStep(false);
     clientDialog.showModal();
   }));
+  window.addEventListener("pageshow", () => { delete form.dataset.submitting; });
   const close = clientDialog.querySelector("[data-close-client-dialog]");
   close.addEventListener("click", () => clientDialog.close());
   clientDialog.addEventListener("close", () => {
@@ -371,7 +411,8 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
     // Replace setup instructions with the metrics or the SNI prompt once.
     const access = live.connections[card.dataset.awaitAccess]?.status;
     if (access && access !== "unknown" && access !== card.dataset.accessState
-        && !document.querySelector("dialog[open]") && !card.contains(document.activeElement)) {
+        && !document.querySelector("dialog[open]")
+        && (!card.contains(document.activeElement) || document.activeElement.closest("[data-wg-download]"))) {
       location.reload();
       return;
     }
