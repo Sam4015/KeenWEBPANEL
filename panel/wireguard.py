@@ -6,6 +6,7 @@ import os
 import socket
 from datetime import datetime, timedelta, timezone as utc
 from ipaddress import IPv4Network, IPv4Address
+from math import ceil
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from django.conf import settings
@@ -21,6 +22,9 @@ from .secrets import encrypt_secret, decrypt_secret
 
 class HubError(Exception):
     pass
+
+
+LEASE_HOLD = timedelta(minutes=15)
 
 
 def network():
@@ -43,7 +47,7 @@ def slot(ip):
     if not settings.WG_LAN_SLOTS:
         return 0
     if not 0 <= index < settings.WG_LAN_SLOTS <= min(128, net.num_addresses - 3):
-        raise HubError("Проверьте число доступных интерфейсов WG_LAN_SLOTS на сервере.")
+        raise HubError("Адрес клиента не входит в доступный диапазон WireGuard. Проверьте настройки хаба.")
     if settings.WG_PORT + settings.WG_LAN_SLOTS - 1 > 65535:
         raise HubError("Диапазон UDP-портов WireGuard выходит за пределы 65535.")
     try:
@@ -113,23 +117,58 @@ def release_client(router):
 def expire_leases():
     # Keep no customer identity. Do not reuse the slot for the lifetime of a
     # gateway session. Never release a reservation still attached to a router.
-    cutoff = timezone.now() - timedelta(minutes=15)
+    cutoff = timezone.now() - LEASE_HOLD
     RemovalNotice.objects.filter(created_at__lte=cutoff).delete()
     WireGuardLease.objects.filter(router=None, released_at__lte=cutoff).delete()
 
 
-def allocate(router):
+def address_pool():
     net = network()
+    size = settings.WG_LAN_SLOTS or net.num_addresses - 3
+    if not 1 <= size <= net.num_addresses - 3:
+        raise HubError("Количество мест WireGuard не соответствует подсети сервера.")
+    slot(net[size + 1])
+    return [str(net[i]) for i in range(2, size + 2)]
+
+
+def capacity():
+    """Only totals leave the allocator. A settings page read never frees leases."""
+    pool = set(address_pool())
+    now = timezone.now()
+    attached = waiting = 0
+    deadlines = []
+    for ip, router_id, released in WireGuardLease.objects.values_list("ip", "router_id", "released_at"):
+        if ip not in pool:
+            continue
+        if router_id is not None:
+            attached += 1
+        elif released is None:
+            waiting += 1
+        elif released + LEASE_HOLD > now:
+            deadlines.append(released + LEASE_HOLD)
+    reserved = waiting + len(deadlines)
+    return {"total": len(pool), "free": len(pool) - attached - reserved, "attached": attached,
+            "reserved": reserved, "waiting": waiting,
+            "minutes": ceil((min(deadlines) - now).total_seconds() / 60) if deadlines else None}
+
+
+def allocate(router):
     if WireGuardLease.objects.filter(router=router).exists():
         return
     expire_leases()
     used = set(WireGuardLease.objects.values_list("ip", flat=True))
-    for ip in net.hosts():
-        if ip != net[1] and str(ip) not in used:
-            slot(ip)
-            WireGuardLease.objects.create(router=router, ip=str(ip))
+    for ip in address_pool():
+        if ip not in used:
+            WireGuardLease.objects.create(router=router, ip=ip)
             return
-    raise HubError("Нет свободных адресов в подсети WireGuard.")
+    info = capacity()
+    if info["minutes"]:
+        hint = f"Повторите через {info['minutes']} мин., когда освободится временный резерв."
+    elif info["waiting"] or info["free"]:
+        hint = "Повторите после синхронизации хаба."
+    else:
+        hint = "Нужно увеличить число мест на сервере."
+    raise HubError(f"Нет свободных мест WireGuard. Всего мест — {info['total']}. {hint}")
 
 
 def change(router, operation):
@@ -206,6 +245,11 @@ def synchronize(router=None, operation=None, *, setup=None):
                     applied = True
                     result = reconcile(peers)
                     record(peers, result)
+                    # Pre-removal-receipt orphans have no trustworthy deletion time.
+                    # Start a full hold only after the hub confirms the current peer set.
+                    orphaned = WireGuardLease.objects.filter(router=None, released_at=None)
+                    if orphaned.exists():
+                        orphaned.filter(ip__in=address_pool()).update(released_at=timezone.now())
                     expire_leases()
                 return result["public"]
             except Exception:

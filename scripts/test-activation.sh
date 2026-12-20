@@ -43,6 +43,23 @@ printf '[Service]\nExecStartPre=/usr/bin/test ! -e /run/keen-fail\n' >/run/syste
 systemctl daemon-reload
 systemctl start keenetic-panel.service
 trap 'journalctl -u keen-wg-proxy.service -u keenetic-panel.service -u keen-wg.service -u keen-wg-sync.socket -u keen-wg-refresh.service -u keen-wg-check.service -u "keen-wg-sync@*" -n 55 --no-pager' ERR
+# OnBootSec may fire immediately in the disposable VM. Drain its jobs
+# before restarting the test interface and its dependent sync socket.
+restart_lab_hub() {
+    systemctl stop keen-wg-refresh.timer keen-wg-check.timer
+    local job attempt state
+    for job in keen-wg-check.service keen-wg-refresh.service; do
+        for attempt in {1..60}; do
+            state=$(systemctl show -p ActiveState --value "$job")
+            [[ "$state" == inactive || "$state" == failed ]] && break
+            sleep 1
+        done
+        [[ "$state" == inactive || "$state" == failed ]]
+    done
+    systemctl restart keen-wg.service
+    systemctl start keen-wg-refresh.service
+    systemctl start keen-wg-refresh.timer keen-wg-check.timer
+}
 activate=("${net[@]}" /usr/bin/python3 -I scripts/activate-hub.py lab.example.net --migrate-root)
 "${activate[@]}" --check
 touch /run/keen-fail
@@ -55,8 +72,7 @@ unlink /run/keen-fail
 "${activate[@]}"
 test "$(systemctl show -p User --value keenetic-panel)" = keenetic-webpanel
 test "$(stat -c %U /var/lib/keenetic-webpanel/data.sqlite3)" = keenetic-webpanel
-systemctl restart keen-wg.service
-systemctl start keen-wg-refresh.service
+restart_lab_hub
 "${net[@]}" wg show wg-panel listen-port | grep -Fx 51871
 
 # Run the distribution Nginx binary without installing or starting a host service.
@@ -117,8 +133,7 @@ systemctl reset-failed keen-wg.service keen-wg-refresh.service keenetic-panel.se
 "${apps[@]}"
 "${net[@]}" wg show kwg-lan-1 listen-port | grep -Fx 51872
 systemctl is-active --quiet keen-wg-proxy
-systemctl restart keen-wg.service
-systemctl start keen-wg-refresh.service
+restart_lab_hub
 "${net[@]}" wg show kwg-lan-1 listen-port | grep -Fx 51872
 # Create a second router via the real Django views, then use its imported
 # configuration, a private lab service and the actual Nginx -> proxy chain.

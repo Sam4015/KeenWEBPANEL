@@ -771,7 +771,13 @@ def panels(request):
 
 @must_rotate
 def settings_view(request):
-    return render(request, "panel/settings.html")
+    context = {}
+    if settings.WG_ENDPOINT:
+        try:
+            context["wg_capacity"] = wireguard.capacity()
+        except wireguard.HubError as exc:
+            context["wg_capacity_error"] = str(exc)
+    return render(request, "panel/settings.html", context)
 
 
 urlpatterns = [

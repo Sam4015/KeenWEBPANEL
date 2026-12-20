@@ -5,6 +5,27 @@
 <section class="narrow">
   <header class="page-head"><h1>Настройки</h1></header>
   <div class="card hero"><div class="row"><span class="symbol">{{ user.username|first|upper }}</span><div><h2>{{ user.username }}</h2><small>Учётная запись</small></div></div></div>
+  {% if wg_capacity %}
+    <section class="card" aria-labelledby="wg-capacity">
+      <div class="section-title"><h2 id="wg-capacity">WireGuard</h2>
+        <span class="state {% if wg_capacity.free %}online{% else %}offline{% endif %}">Свободно {{ wg_capacity.free }} из {{ wg_capacity.total }}</span>
+      </div>
+      <div class="metrics">
+        <div><small>За клиентами</small><strong>{{ wg_capacity.attached }}</strong></div>
+        <div><small>В резерве</small><strong>{{ wg_capacity.reserved }}</strong></div>
+      </div>
+      {% if wg_capacity.minutes %}
+        <small>Ближайшее освобождение места через {{ wg_capacity.minutes }} мин.</small>
+      {% elif wg_capacity.waiting %}
+        <small>После сверки с сервером начнётся резерв на 15 минут.</small>
+      {% elif not wg_capacity.free %}
+        <small>Для новых клиентов нужно увеличить число мест на сервере.</small>
+      {% endif %}
+      <small>После удаления клиента место освобождается через 15 минут. При удалении только туннеля оно остаётся за клиентом.</small>
+    </section>
+  {% elif wg_capacity_error %}
+    <div class="card warning">WireGuard · {{ wg_capacity_error }}</div>
+  {% endif %}
   <div class="card actions">
     <a href="{% url 'change_password' %}"><svg><use href="#i-lock"/></svg>Изменить пароль</a>
     <a href="{% url 'panels' %}"><svg><use href="#i-addapp"/></svg>Панели и домены</a>

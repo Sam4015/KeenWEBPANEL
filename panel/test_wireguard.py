@@ -334,6 +334,68 @@ class PeerTests(TestCase):
         self.post("create")
         self.assertIn(b"Endpoint = hub.example.com:51871", self.post("download").content)
 
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_capacity_counts_detached_only_after_confirmed_sync_and_full_hold(self):
+        self.post("create")
+        original = self.post("download").content
+        orphan = WireGuardLease.objects.create(ip="10.77.0.3")
+        page = self.client.get("/settings/", secure=True)
+        self.assertContains(page, "Свободно 0 из 2")
+        self.assertEqual(page.context["wg_capacity"]["waiting"], 1)
+        self.assertNotContains(page, orphan.ip)
+        with patch("panel.wireguard.reconcile", side_effect=HubError("Offline")), self.assertRaises(HubError):
+            synchronize()
+        orphan.refresh_from_db()
+        self.assertIsNone(orphan.released_at)
+        synchronize()
+        orphan.refresh_from_db()
+        self.assertIsNotNone(orphan.released_at)
+        now = orphan.released_at
+        extra = self.owner.routers.create(name="Extra")
+        with patch("panel.wireguard.timezone.now", return_value=now + timedelta(minutes=14)):
+            synchronize()
+            with self.assertRaisesRegex(HubError, "Повторите через 1 мин"):
+                synchronize(extra, "create")
+            self.assertContains(self.client.get("/settings/", secure=True), "через 1 мин")
+        with patch("panel.wireguard.timezone.now", return_value=now + timedelta(minutes=15)):
+            self.assertContains(self.client.get("/settings/", secure=True), "Свободно 1 из 2")
+            self.assertTrue(WireGuardLease.objects.filter(pk=orphan.pk).exists())
+            synchronize(extra, "create")
+        self.assertEqual(extra.wg.ip, orphan.ip)
+        self.assertEqual(self.post("download").content, original)
+
+    @override_settings(WG_LAN_SLOTS=8)
+    def test_capacity_growth_retains_allocations_and_configuration(self):
+        self.post("create")
+        cfg = self.post("download").content
+        other = self.owner.routers.create(name="Private")
+        synchronize(other, "create")
+        synchronize(other, "delete")
+        self.assertContains(self.client.get("/settings/", secure=True), "Свободно 6 из 8")
+        with override_settings(WG_LAN_SLOTS=32):
+            synchronize()
+            self.assertContains(self.client.get("/settings/", secure=True), "Свободно 30 из 32")
+            self.assertEqual(self.post("download").content, cfg)
+            synchronize(other, "create")
+            self.assertEqual(other.wg.ip, "10.77.0.3")
+            for i in range(30):
+                last = self.owner.routers.create(name=str(i))
+                synchronize(last, "create")
+            self.assertEqual(last.wg.ip, "10.77.0.33")
+            config = self.client.post(f"/routers/{last.pk}/wg/download/", secure=True).content
+            self.assertIn(b"Endpoint = hub.example.com:51902", config)
+            self.assertContains(self.client.get("/settings/", secure=True), "Свободно 0 из 32")
+            with self.assertRaisesRegex(HubError, "Нет свободных мест WireGuard"):
+                synchronize(self.owner.routers.create(name="Overflow"), "create")
+
+    def test_capacity_for_shared_hub_and_bad_configuration(self):
+        with override_settings(WG_LAN_SLOTS=0, WG_NETWORK="10.77.0.0/29"):
+            self.assertContains(self.client.get("/settings/", secure=True), "Свободно 5 из 5")
+        with override_settings(WG_LAN_SLOTS=129):
+            self.assertTrue(self.client.get("/settings/", secure=True).context["wg_capacity_error"])
+        with override_settings(WG_ENDPOINT=""):
+            self.assertNotContains(self.client.get("/settings/", secure=True), 'id="wg-capacity"')
+
     def test_confirm_authorization_and_ui(self):
         self.post("create")
         response = self.client.get(self.path, secure=True)
