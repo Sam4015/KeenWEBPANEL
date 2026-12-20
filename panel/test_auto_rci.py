@@ -13,6 +13,7 @@ from .models import Connection, Router, User, WireGuardPeer
 from .secrets import decrypt_secret
 from .test_wg_https import HOST, tls_router
 from .test_wireguard import CONFIG, SERVER
+from .wg_auth import keenetic_response
 from .wg_transport import SNI_REQUIRED, auto_endpoint, read_peer_pin, router_endpoint
 
 
@@ -244,6 +245,64 @@ class AutoRCITests(TestCase):
 
     def test_netcraze_default_domain_without_crazedns(self):
         self.check_default_domain("netcraze.io")
+
+    def test_rejected_login_can_be_corrected_without_losing_sni_or_saving_bad_password(self):
+        self.create()
+        self.online()
+        c = self.peer.rci
+        old_password = c.password
+        data = {"access": "domain_login", "hostname": HOST, "wg_username": "operator"}
+        with tls_router(require_sni=True) as server:
+            server.expected_login = {"login": "operator", "password": keenetic_response(
+                "operator", "test-secret", "keen", "nonce")}
+            page = self.client.post(self.access, {"access": "domain", "hostname": HOST}, secure=True)
+            self.assertContains(page, "Keenetic отклонил вход (HTTP 401)")
+            self.assertContains(page, 'value="domain_login"')
+            self.assertContains(page, 'id="id_wg_password"', count=1)
+            self.assertNotContains(page, "private-login")
+            self.assertNotContains(page, "входа по IP")
+            self.assertEqual(len(server.requests), 2)
+            page = self.client.post(self.access, data, secure=True)
+            self.assertIn("wg_password", page.context["login"].errors)
+            self.assertEqual(len(server.requests), 2)
+            page = self.client.post(self.access, {**data, "wg_password": "not-the-password"}, secure=True)
+            self.assertNotContains(page, "not-the-password")
+            self.assertContains(page, f'value="{HOST}"')
+            self.assertEqual(len(server.requests), 4)
+            c.refresh_from_db()
+            self.assertEqual((c.password, c.username, c.wg_tls_pin), (old_password, "admin", "pending"))
+            response = self.client.post(self.access, {**data, "wg_password": "test-secret"}, secure=True)
+            self.assertRedirects(response, self.path, fetch_redirect_response=False)
+            self.assertEqual(len(server.requests), 7)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            self.assertEqual(set(server.names), {HOST})
+        c.refresh_from_db()
+        self.assertEqual((c.endpoint, c.username, c.status), (f"https://{HOST}:443", "operator", "online"))
+        self.assertEqual(decrypt_secret(c.password.removeprefix("fernet$")), "test-secret")
+
+    def test_401_after_login_is_not_reported_as_password_refusal(self):
+        self.create()
+        self.online()
+        with tls_router(require_sni=True) as server:
+            server.reject_session = True
+            page = self.client.post(self.access, {"access": "domain", "hostname": HOST}, secure=True)
+            self.assertContains(page, "RCI отклонил сеанс (HTTP 401)")
+            self.assertNotContains(page, 'value="domain_login"')
+            self.assertEqual(len(server.requests), 3)
+        self.assertEqual(Connection.objects.get().wg_tls_pin, "pending")
+
+    def test_401_for_token_never_switches_to_password(self):
+        self.create(wg_password="")
+        self.online()
+        self.client.post(self.path + "wg/rci/", {"scheme": "http", "port": 80, "auth_method": "token",
+                         "password": "denied", "internal": "on"}, secure=True)
+        with tls_router(require_sni=True) as server:
+            server.reject_session = True
+            page = self.client.post(self.access, {"access": "domain", "hostname": HOST}, secure=True)
+            self.assertContains(page, "RCI отклонил токен (HTTP 401)")
+            self.assertNotContains(page, 'value="domain_login"')
+            self.assertEqual(server.requests, [("/rci/show/version", HOST+":443")])
+        self.assertEqual(Connection.objects.get().auth_method, "token")
 
     def test_untrusted_or_invalid_hostname_keeps_pending_and_never_authenticates(self):
         self.create()

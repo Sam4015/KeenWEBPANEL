@@ -44,6 +44,9 @@ def _rci_url(connection, path):
     return _endpoint_url(connection.endpoint, path)
 
 
+WG_LOGIN_REFUSED = "Keenetic отклонил вход (HTTP 401). Проверьте логин и пароль от веб-интерфейса роутера."
+
+
 def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
     """Use Keenetic's interactive RCI password challenge, with legacy Digest fallback."""
     cookies = CookieJar()
@@ -72,6 +75,8 @@ def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
         method="POST",
     )
     with opener.open(request, timeout=15):
+        # Distinguish a rejected login from a rejected session on the next RCI request.
+        opener.keenetic_login_completed = True
         return opener
 
 
@@ -104,6 +109,7 @@ def probe_connection(connection):
     if not valid_endpoint(connection, endpoint):
         return False, ""
     version_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/version", "", ""))
+    opener = None
     try:
         opener = connection_opener(connection)
         with opener.open(version_url, timeout=15) as response:
@@ -121,8 +127,23 @@ def probe_connection(connection):
                     if endpoint.scheme == "http" else
                     "Keenetic отклонил HTTPS (403/0x1210). Проверьте доступ к управлению через WireGuard."
                 )
-            elif error.code in {401, 403}:
-                connection.diagnostic_message = f"RCI недоступен (HTTP {error.code}). Проверьте авторизацию и права."
+            elif error.code == 401:
+                if connection.auth_method == Connection.AuthMethod.TOKEN:
+                    connection.diagnostic_message = "RCI отклонил токен (HTTP 401). Проверьте токен и его права."
+                elif opener is None:
+                    connection.diagnostic_message = WG_LOGIN_REFUSED
+                elif getattr(opener, "keenetic_login_completed", False) is True:
+                    connection.diagnostic_message = (
+                        "После входа RCI отклонил сеанс (HTTP 401). Проверьте доступ учётной записи к RCI."
+                    )
+                else:
+                    connection.diagnostic_message = (
+                        "RCI не подтвердил авторизацию (HTTP 401). Проверьте способ входа и права пользователя."
+                    )
+            elif error.code == 403:
+                connection.diagnostic_message = "RCI недоступен (HTTP 403). Проверьте права пользователя."
+            elif error.code == 429:
+                connection.diagnostic_message = "Слишком много запросов (HTTP 429). Подождите перед следующей проверкой."
             elif 300 <= error.code < 400:
                 connection.diagnostic_message = "Перенаправление RCI запрещено. Укажите конечный протокол и порт."
         return not connection.wg_peer_id and error.code in {401, 403, 429}, ""

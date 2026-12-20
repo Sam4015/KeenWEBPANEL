@@ -5,7 +5,9 @@
   <a class="back-link" href="{% url 'router' router.pk %}">← К карточке клиента</a>
   <section class="card access-card">
     <div><small>{{ router.name }} · WireGuard</small><h1>Доступ к роутеру</h1></div>
-    {% if need_domain %}
+    {% if replace_login %}
+      <p>Введите данные для входа в сам Keenetic. Панель проверит их через WireGuard перед сохранением.</p>
+    {% elif need_domain %}
       <p>Для HTTPS укажите имя из сертификата Keenetic. Подключение останется внутри WireGuard.</p>
     {% elif not pin %}
       <p>Панель проверит HTTPS через туннель на порту 443. Некоторые роутеры требуют имя из сертификата.</p>
@@ -15,8 +17,12 @@
         <summary>Подключить по имени сертификата</summary>
         <form method="post" class="form-card">{% csrf_token %}
           {{ domain_form.as_p }}
-          <small>Введите KeenDNS, CrazeDNS или свой домен без https:// и порта. Панель проверит сертификат, затем сохранённый вход. Доступ из интернета не требуется.</small>
-          <button class="primary wide" name="access" value="domain">Проверить и сохранить</button>
+          {% if replace_login %}
+            {{ login.as_p }}
+          {% else %}
+            <small>Подойдёт служебное имя из поля default-domain, KeenDNS, CrazeDNS или свой домен. Введите его без https:// и порта. Панель проверит сертификат и сохранённый вход.</small>
+          {% endif %}
+          <button class="primary wide" name="access" value="{% if replace_login %}domain_login{% else %}domain{% endif %}">Проверить и сохранить</button>
         </form>
       </details>
     {% endif %}
@@ -26,6 +32,7 @@
         <small>Перейдём с HTTP на HTTPS только после успешной проверки. Если вы добавили вход в Keenetic, панель обновит и его.</small>
       </form>
     {% endif %}
+    {% if not replace_login %}
     {% if saved or need_domain %}
       <details{% if login.errors %} open{% endif %}><summary>Ввести другие данные для входа по IP</summary>
     {% endif %}
@@ -34,6 +41,7 @@
       <button class="primary wide" name="access" value="password">{% if pin %}Обновить данные входа{% else %}Подключить управление{% endif %}</button>
     </form>
     {% if saved or need_domain %}</details>{% endif %}
+    {% endif %}
     {% if pin %}
       <details class="access-help"{% if candidate %} open{% endif %}>
         <summary>Сертификат роутера</summary>

@@ -1,4 +1,5 @@
 """RCI over real TLS, replacing only the final WireGuard socket with loopback."""
+import json
 import os
 import socket
 import ssl
@@ -61,6 +62,8 @@ class Keenetic(BaseHTTPRequestHandler):
             self.send_response(401)
             self.send_header("X-NDM-Realm", "keen")
             self.send_header("X-NDM-Challenge", "nonce")
+        elif getattr(self.server, "reject_session", False):
+            self.send_response(401)
         elif token == "redirect":
             self.send_response(302)
             self.send_header("Location", "http://10.77.0.3/forbidden")
@@ -75,7 +78,13 @@ class Keenetic(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.requests.append((self.path, self.headers["Host"]))
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        expected = getattr(self.server, "expected_login", None)
+        if expected and json.loads(body) != expected:
+            self.send_response(401)
+            self.send_header("X-NDM-Challenge", "new-nonce")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Set-Cookie", "sid=ok; Secure; Path=/")
         self.end_headers()

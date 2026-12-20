@@ -192,7 +192,7 @@ def suggested_hostname(peer):
 @serialized
 def access(request, pk):
     """Automatic HTTPS for existing clients. Never replace a working profile on a failed switch."""
-    from .management.commands.check_status import probe_connection
+    from .management.commands.check_status import WG_LOGIN_REFUSED, probe_connection
 
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     current = getattr(peer, "rci", None)
@@ -201,8 +201,8 @@ def access(request, pk):
     saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
     pinned = bool(current and valid_pin(current.wg_tls_pin))
     action = request.POST.get("access")
-    named = action == "domain"
-    form = wg_setup.RouterLogin(request.POST if action == "password" else None,
+    named = action in ("domain", "domain_login")
+    form = wg_setup.RouterLogin(request.POST if action in ("password", "domain_login") else None,
                                  initial={"wg_username": (current and current.username) or "admin"})
     context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,
                "pin": current.wg_tls_pin if pinned else ""}
@@ -210,8 +210,9 @@ def access(request, pk):
     can_name = saved or (current and current.wg_tls_pin == "pending" and current.password.startswith("fernet$"))
     if can_name:
         context["domain_form"] = CertificateNameForm(
-            request.POST if action == "domain" else None, initial={"hostname": suggested_hostname(peer)})
-        context["need_domain"] = action == "domain" or current.diagnostic_message == SNI_REQUIRED
+            request.POST if named else None, initial={"hostname": suggested_hostname(peer)})
+        context["need_domain"] = named or current.diagnostic_message == SNI_REQUIRED
+        context["replace_login"] = action == "domain_login"
 
     def show():
         return render(request, "panel/access.html", context)
@@ -242,7 +243,11 @@ def access(request, pk):
     else:
         if named and (not can_name or not context["domain_form"].is_valid()):
             return show()
-        if named or (action == "reuse" and saved):
+        if action == "domain_login":
+            if not form.is_valid():
+                return show()
+            credentials = form.credentials()
+        elif named or (action == "reuse" and saved):
             credentials = {field: getattr(current, field) for field in ("username", "password", "auth_method")}
         elif action == "password" and form.is_valid():
             credentials = form.credentials()
@@ -266,6 +271,8 @@ def access(request, pk):
             except (OSError, ValueError) as error:
                 ok, detail = False, tls_diagnostic(error)
             if not ok:
+                if named and detail == WG_LOGIN_REFUSED:
+                    context["replace_login"] = True
                 if detail == SNI_REQUIRED:
                     context["need_domain"] = True
                 messages.error(request, f"{detail} Старые настройки сохранены.")
