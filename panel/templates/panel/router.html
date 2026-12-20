@@ -2,7 +2,7 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block crumb %}Карточка клиента{% endblock %}
 {% block content %}
-<div class="client-page"{% if peer %} {% if wg_connection.wg_tls_pin == "pending" %}data-await-access="{{ wg_connection.pk }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
+<div class="client-page"{% if peer %} {% if wg_connection and wg_connection.status != "online" %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
   <div class="between back-row">
     <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
     <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название клиента"><svg><use href="#i-edit"/></svg></button>
@@ -95,6 +95,7 @@
               <div><strong>{{ router_app.name }}</strong>{% include "panel/wg_status.html" with app=router_app compact_time=True %}</div>
               {% include "panel/app_options.html" with app=router_app %}
             </div>
+          {% elif quick_router %}<a href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Настроить автовход в Keenetic</a>
           {% elif wg_connection and routes %}<a href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить вход в Keenetic через WireGuard</a>{% endif %}
         </details>
         {% elif setup_wg and wg_available %}
@@ -120,7 +121,7 @@
         </details>
         {% endif %}
       </div>
-      <small class="cadence">Автопроверка каждые 180 минут{% if wg_connection %} · RCI по VPN раз в 2 мин{% endif %}</small>
+      <small class="cadence">{% if wg_connection %}Автопроверка RCI через WireGuard{% else %}Автопроверка{% endif %} каждые 180 минут</small>
     </section>
     {% if interfaces %}
     <details class="card network" id="network"{% if request.GET.interfaces %} open{% endif %}>

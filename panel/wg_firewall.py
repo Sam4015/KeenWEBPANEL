@@ -110,7 +110,17 @@ def reconcile(peer):
     return " ".join([f"{api.device} · Привязано правил панели — {len(desired) - len(notes)}.", *notes])
 
 
-def sync_firewalls(peer_id=None):
+def _revocation_due(peer):
+    if peer.deleting:
+        return True
+    permissions = peer.permits.all()
+    if not peer.firewall_enabled:
+        return permissions.exists()
+    desired = {(ip or peer.ip, port) for ip, port in peer.apps.values_list("lan_ip", "port")}
+    return any(key not in desired for key in permissions.values_list("destination", "port"))
+
+
+def sync_firewalls(peer_id=None, *, due_before=None):
     ids = WireGuardPeer.objects.filter(
         Q(deleting=True) | Q(firewall_enabled=True) | Q(permits__isnull=False)).distinct()
     if peer_id is not None:
@@ -120,6 +130,9 @@ def sync_firewalls(peer_id=None):
             with peer_lock(vpn):
                 peer = WireGuardPeer.objects.select_related("router__wireguardlease", "rci").filter(pk=pk).first()
                 if not peer:
+                    continue
+                if (due_before and peer.firewall_checked_at and peer.firewall_checked_at > due_before
+                        and not _revocation_due(peer)):
                     continue
                 try:
                     if peer.deleting and peer.firewall_enabled:

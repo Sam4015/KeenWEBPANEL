@@ -1,3 +1,5 @@
+from copy import copy
+import http.client
 import json
 import re
 import ssl
@@ -17,7 +19,8 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from panel.models import Connection
-from panel.wg_transport import SNI_REQUIRED, enroll, handlers as transport_handlers, tls_diagnostic, valid_endpoint
+from panel.wg_transport import (SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
+                                tls_diagnostic, valid_endpoint)
 from panel.secrets import decrypt_secret
 from panel.wg_auth import keenetic_response
 
@@ -95,10 +98,21 @@ def connection_opener(connection):
     return https_opener(connection.endpoint, **options)
 
 
-def probe_connection(connection):
+def probe_connection(connection, *, session=None):
     if connection.wg_tls_pin == "pending":
         try:
-            enroll(connection)
+            discovered = enroll(connection)
+            if discovered:
+                candidate = copy(connection)
+                candidate.endpoint, candidate.wg_tls_pin = discovered, ""
+                ok, version = probe_connection(candidate, session=session)
+                if not ok:
+                    connection.diagnostic_message = candidate.diagnostic_message or SNI_REQUIRED
+                    return False, ""
+                if not pending_profile(connection).update(endpoint=discovered, wg_tls_pin=""):
+                    raise OSError("Stale enrollment")
+                connection.endpoint, connection.wg_tls_pin = discovered, ""
+                return True, version
         except (OSError, ValueError) as error:
             if connection.wg_peer.tunnel[0] != "online":
                 connection.diagnostic_message = "Ожидаем подключения WireGuard. Управление настроится автоматически."
@@ -116,6 +130,8 @@ def probe_connection(connection):
             data = json.loads(response.read(65536))
         if not isinstance(data, dict):
             return not connection.wg_peer_id, ""
+        if session is not None:
+            session.update(opener=opener, version=data)
         version = data.get("title") or data.get("release") or ""
         return bool(version) or not connection.wg_peer_id, str(version)[:120]
     except HTTPError as error:
@@ -297,14 +313,14 @@ def request_router_reboot(connection):
         return False
 
 
-def probe_system(connection):
+def probe_system(connection, *, opener=None, timeout=15):
     endpoint = urlsplit(connection.endpoint)
     if not valid_endpoint(connection, endpoint):
         return {"_error": "configuration"}
     system_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/system", "", ""))
     try:
-        opener = connection_opener(connection)
-        with opener.open(system_url, timeout=15) as response:
+        opener = opener or connection_opener(connection)
+        with opener.open(system_url, timeout=timeout) as response:
             data = json.loads(response.read(65536))
         return data if isinstance(data, dict) else {"_error": "invalid_response"}
     except HTTPError as error:
@@ -318,9 +334,9 @@ def probe_system(connection):
         if error.code == 404:
             return {"_error": "endpoint"}
         return {"_error": "router_error" if error.code >= 500 else "http"}
-    except (OSError, URLError, TimeoutError):
+    except (OSError, http.client.HTTPException):
         return {"_error": "network"}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {"_error": "invalid_response"}
 
 
@@ -406,13 +422,13 @@ def normalize_interfaces(data):
     return interfaces
 
 
-def probe_interfaces(connection):
+def probe_interfaces(connection, *, opener=None, timeout=15):
     endpoint = urlsplit(connection.endpoint)
     if not valid_endpoint(connection, endpoint):
         return {"_error": "configuration"}
     try:
-        opener = connection_opener(connection)
-        with opener.open(_rci_url(connection, "/rci/show/interface"), timeout=15) as response:
+        opener = opener or connection_opener(connection)
+        with opener.open(_rci_url(connection, "/rci/show/interface"), timeout=timeout) as response:
             data = json.loads(response.read(131072))
         interfaces = normalize_interfaces(data)
         if not interfaces:
@@ -429,9 +445,9 @@ def probe_interfaces(connection):
         if error.code == 404:
             return {"_error": "endpoint"}
         return {"_error": "router_error" if error.code >= 500 else "http"}
-    except (OSError, URLError, TimeoutError):
+    except (OSError, http.client.HTTPException):
         return {"_error": "network"}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {"_error": "invalid_response"}
 
 
@@ -455,7 +471,7 @@ def _pair(data, pair_key, total_key, free_key):
     return None, None
 
 
-def update_system_diagnostics(connection, data, checked_at):
+def system_fields(connection, data, checked_at):
     connection.hostname = str(data.get("hostname") or "")[:120]
     connection.cpu_load = min(100, _number(data.get("cpuload"))) if _number(data.get("cpuload")) is not None else None
     connection.memory_used_kb, connection.memory_total_kb = _pair(data, "memory", "memtotal", "memfree")
@@ -463,17 +479,20 @@ def update_system_diagnostics(connection, data, checked_at):
     connection.uptime_seconds = _number(data.get("uptime"))
     connection.diagnostics_at = checked_at
     connection.diagnostic_message = "Данные получены от роутера"
-    connection.save(update_fields=[
-        "hostname", "cpu_load", "memory_used_kb", "memory_total_kb", "swap_used_kb",
-        "swap_total_kb", "uptime_seconds", "diagnostics_at", "diagnostic_message",
-    ])
+    return ["hostname", "cpu_load", "memory_used_kb", "memory_total_kb", "swap_used_kb",
+            "swap_total_kb", "uptime_seconds", "diagnostics_at", "diagnostic_message"]
 
 
-def refresh_connection(connection):
-    """Force-refresh current Keenetic data for one saved connection."""
+def update_system_diagnostics(connection, data, checked_at):
+    connection.save(update_fields=system_fields(connection, data, checked_at))
+
+
+def read_status(connection, *, timeout=15):
+    """Read diagnostics with the same login, also for an unsaved access profile."""
     now = timezone.now()
+    session = {}
     connection.diagnostic_message = ""
-    online, version = probe_connection(connection)
+    online, version = probe_connection(connection, session=session)
     connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
     if connection.wg_tls_pin == "pending" and connection.wg_peer_id and not connection.wg_peer.handshake:
         connection.status = Connection.Status.UNKNOWN
@@ -485,27 +504,20 @@ def refresh_connection(connection):
         update_fields.extend(["firmware", "firmware_at"])
 
     if online:
-        try:
-            opener = connection_opener(connection)
-            with opener.open(_rci_url(connection, "/rci/show/version"), timeout=15) as response:
-                version_data = json.loads(response.read(65536))
-            if isinstance(version_data, dict) and (version_data.get("model") or version_data.get("device")):
-                model_name = str(version_data.get("model") or "").strip()
-                device_code = str(version_data.get("device") or "").strip()
-                if model_name and device_code and device_code.casefold() not in model_name.casefold():
-                    device_model = f"{model_name} ({device_code})"
-                else:
-                    device_model = model_name or device_code
-                connection.device_model = device_model[:120]
-                update_fields.append("device_model")
-        except (HTTPError, OSError, URLError, ValueError, TimeoutError):
-            pass
-
-        system = probe_system(connection)
+        data = session.get("version", {})
+        model = str(data.get("model") or "").strip()
+        code = str(data.get("device") or "").strip()
+        if model or code:
+            if model and code and code.casefold() not in model.casefold():
+                model = f"{model} ({code})"
+            connection.device_model = (model or code)[:120]
+            update_fields.append("device_model")
+        opener = session.get("opener")
+        system = probe_system(connection, opener=opener, timeout=timeout)
         if "_error" not in system:
-            update_system_diagnostics(connection, system, now)
+            update_fields.extend(system_fields(connection, system, now))
 
-        interfaces = probe_interfaces(connection)
+        interfaces = probe_interfaces(connection, opener=opener, timeout=timeout)
         if "interfaces" in interfaces:
             connection.interfaces_data = interfaces["interfaces"]
             connection.interfaces_at = now
@@ -529,15 +541,27 @@ def refresh_connection(connection):
             if connection.wg_peer_id else "Роутер не ответил на проверку"
         )
 
-    if connection.wg_peer_id and connection.wg_tls_pin == "pending":
-        # A concurrent timer/manual check or a verified domain may already
-        # have finished enrollment. Never overwrite that result with a stale error.
-        Connection.objects.filter(pk=connection.pk, wg_peer_id=connection.wg_peer_id,
-                                  wg_tls_pin="pending", endpoint=connection.endpoint,
-                                  password=connection.password).update(
-            checked_at=now, status=connection.status, diagnostic_message=connection.diagnostic_message)
+    return {field: getattr(connection, field) for field in update_fields + ["diagnostic_message"]}
+
+
+def refresh_connection(connection):
+    was_online = connection.status == Connection.Status.ONLINE
+    fields = read_status(connection)
+    if connection.wg_peer_id:
+        # Never overwrite a concurrent change of credentials, endpoint or peer.
+        if connection.wg_tls_pin == "pending" and connection.status == "unknown":
+            fields["checked_at"] = connection.checked_at = None
+        updated = Connection.objects.filter(
+            pk=connection.pk, wg_peer_id=connection.wg_peer_id, wg_peer__public=connection.wg_peer.public,
+            wg_peer__deleting=False, wg_tls_pin=connection.wg_tls_pin, endpoint=connection.endpoint,
+            username=connection.username, auth_method=connection.auth_method, password=connection.password,
+        ).update(**fields)
+        if updated and not was_online and connection.status == Connection.Status.ONLINE:
+            # Also cover a first login via the manual check button.
+            from panel.wg_firewall import pending
+            pending(connection.wg_peer)
     else:
-        connection.save(update_fields=update_fields + ["diagnostic_message"])
+        connection.save(update_fields=list(fields))
     return connection
 
 
@@ -556,5 +580,6 @@ class Command(BaseCommand):
     help = "Check Keenetic router RCI connections and diagnostics."
 
     def handle(self, *args, **options):
-        for connection in Connection.objects.select_related("router").iterator():
+        # wg_check owns the WireGuard schedule, including initial enrollment.
+        for connection in Connection.objects.filter(wg_peer__isnull=True).select_related("router").iterator():
             refresh_connection(connection)

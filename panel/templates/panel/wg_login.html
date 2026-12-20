@@ -1,6 +1,6 @@
 {% load wg_apps %}
 {% entry_problem request app as problem %}
-<form class="wg-login" method="post" target="_blank" rel="noopener" action="{% url 'wg_app_action' app.peer.router_id app.pk 'open' %}">
+<form class="wg-login" method="post" target="_blank" rel="noopener" action="{% if app.pk %}{% url 'wg_app_action' app.peer.router_id app.pk 'open' %}{% else %}{% url 'wg_action' app.peer.router_id 'open-router' %}{% endif %}">
   {% csrf_token %}
   <button type="submit" class="{% if compact %}client-panel-link{% else %}primary{% endif %}"
           aria-label="Войти в {{ app.name }} через WireGuard, порт {{ app.port }} (новая вкладка)"

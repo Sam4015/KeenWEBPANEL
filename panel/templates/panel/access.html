@@ -20,7 +20,8 @@
           {% if replace_login %}
             {{ login.as_p }}
           {% else %}
-            <small>Подойдёт служебное имя из поля default-domain, KeenDNS, CrazeDNS или свой домен. Введите его без https:// и порта. Панель проверит сертификат и сохранённый вход.</small>
+            <small>Откройте консоль роутера на странице <b>/a</b> и выполните <b>show acme</b>. Вставьте в поле значение <b>default-domain</b> или весь ответ JSON. Браузер оставит только имя.</small>
+            <small>Также подойдёт KeenDNS, CrazeDNS или свой домен без https:// и порта. Панель проверит сертификат и сохранённый вход.</small>
           {% endif %}
           <button class="primary wide" name="access" value="{% if replace_login %}domain_login{% else %}domain{% endif %}">Проверить и сохранить</button>
         </form>

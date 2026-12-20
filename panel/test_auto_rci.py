@@ -1,4 +1,5 @@
 """Automatic HTTPS, including first contact, migration and certificate rotation."""
+import ssl
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,10 +12,14 @@ from django.utils import timezone
 from .management.commands.check_status import probe_connection, refresh_connection
 from .models import Connection, Router, User, WireGuardPeer
 from .secrets import decrypt_secret
-from .test_wg_https import HOST, tls_router
+from .test_wg_https import HOST, Keenetic, tls_router
 from .test_wireguard import CONFIG, SERVER
 from .wg_auth import keenetic_response
 from .wg_transport import SNI_REQUIRED, auto_endpoint, read_peer_pin, router_endpoint
+
+
+DIAGNOSTICS = ["/rci/show/version", "/rci/show/system", "/rci/show/interface"]
+ALIASES = ["my.keenetic.net", "my.netcraze.net"]
 
 
 @override_settings(**CONFIG)
@@ -66,6 +71,94 @@ class AutoRCITests(TestCase):
             self.assertEqual(server.requests[0][0], "/auth")
             self.assertEqual(len(server.names), len(server.requests) + 2)
 
+    def test_discover_device_sni_then_keep_one_session_and_skip_early_ticks(self):
+        self.create()
+        self.online()
+        host = "0123456789abcdef01234567.netcraze.io"
+        with tls_router(require_sni=True, hostname=host) as server:
+            server.aliases = {ALIASES[1]}
+            call_command("wg_check")
+            c = Connection.objects.get()
+            self.assertEqual((c.endpoint, c.wg_tls_pin, c.status), (f"https://{host}:443", "", "online"))
+            self.assertEqual((c.device_model, c.firmware, c.uptime_seconds), ("Hopper (KN-3811)", "5.1.9", 3660))
+            self.assertEqual(server.names, [None, *ALIASES] + [host] * 5)
+            self.assertEqual(server.requests, [(p, host+":443") for p in ["/auth", "/auth", *DIAGNOSTICS]])
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            server.names.clear()
+            Connection.objects.update(checked_at=timezone.now() - timedelta(minutes=179))
+            call_command("check_status")
+            call_command("wg_check")
+            self.assertEqual(server.names, [])
+            refresh_connection(c)
+            self.assertEqual(server.names, [host] * 5)
+            server.names.clear()
+            Connection.objects.update(checked_at=timezone.now() - timedelta(minutes=180))
+            call_command("wg_check")
+            call_command("wg_check")
+            self.assertEqual(server.names, [host] * 5)
+
+    def test_discovered_name_needs_a_trusted_certificate_and_successful_login(self):
+        self.create()
+        self.online()
+        host = "a" * 24 + ".keenetic.io"
+        with tls_router(require_sni=True, hostname=host) as server:
+            server.aliases = {ALIASES[0]}
+            untrusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            with patch("panel.wg_transport.ssl.create_default_context", return_value=untrusted):
+                refresh_connection(self.peer.rci)
+            self.assertFalse(server.requests)
+            self.assertEqual(Connection.objects.get().wg_tls_pin, "pending")
+            server.expected_login = {"invalid": True}
+            refresh_connection(self.peer.rci)
+            self.assertEqual(server.requests, [("/auth", host+":443")] * 2)
+            profile = Connection.objects.get()
+            self.assertEqual((profile.wg_tls_pin, profile.endpoint), ("pending", auto_endpoint(self.peer)))
+            self.assertIn("401", profile.diagnostic_message)
+            call_command("wg_check")
+            self.assertEqual(len(server.requests), 2)
+
+    def test_public_acme_lookup_without_login_or_redirects(self):
+        from .wg_transport import initial_tls
+        self.create()
+        self.online()
+        host = "a" * 24 + ".keenetic.io"
+        requests = []
+
+        def acme(handler):
+            requests.append((handler.path, handler.headers))
+            if len(requests) == 1:
+                handler.send_response(302)
+                handler.send_header("Location", "https://other.invalid/")
+                handler.end_headers()
+                return
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b'{"acme":{"default-domain":"aaaaaaaaaaaaaaaaaaaaaaaa.keenetic.io",'
+                                b'"default-domain-certificate-valid":true}}')
+
+        with tls_router(require_sni=True, hostname=ALIASES[0]) as server, patch.object(Keenetic, "do_GET", acme):
+            with self.assertRaises(ssl.SSLError):
+                initial_tls(self.peer)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(initial_tls(self.peer), (f"https://{host}:443", ""))
+            self.assertEqual(len(requests), 2)
+            for path, headers in requests:
+                self.assertEqual(path, "/rci/show/acme")
+                self.assertEqual(headers["Host"], ALIASES[0] + ":443")
+                for header in ("Authorization", "X-NDMA-TKN", "Cookie"):
+                    self.assertNotIn(header, headers)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+
+    def test_unknown_san_never_receives_credentials(self):
+        self.create()
+        self.online()
+        with tls_router(require_sni=True, hostname="other.example.test") as server:
+            server.aliases = set(ALIASES)
+            refresh_connection(self.peer.rci)
+            self.assertEqual(server.names, [None, *ALIASES])
+            self.assertFalse(server.requests)
+            self.assertEqual(Connection.objects.get().wg_tls_pin, "pending")
+
     def test_empty_login_does_not_create_router_or_echo_password(self):
         result = self.client.post("/routers/add/", {**self.data, "wg_username": " "}, secure=True)
         self.assertIn("wg_username", result.context["wg_login_form"].errors)
@@ -101,7 +194,7 @@ class AutoRCITests(TestCase):
         with tls_router() as server:
             response = self.client.post(self.access, {"access": "reuse"}, secure=True)
             self.assertEqual(response.status_code, 302)
-            self.assertEqual(server.requests, [("/rci/show/version", "10.77.0.2:443")])
+            self.assertEqual(server.requests, [(p, "10.77.0.2:443") for p in DIAGNOSTICS])
             c.refresh_from_db()
             self.assertEqual(c.endpoint, auto_endpoint(self.peer))
             self.assertEqual(c.wg_tls_pin, read_peer_pin(self.peer))
@@ -188,7 +281,7 @@ class AutoRCITests(TestCase):
         with tls_router(require_sni=True) as server:
             refresh_connection(c)
             self.assertEqual(c.diagnostic_message, SNI_REQUIRED)
-            self.assertEqual(server.names, [None])
+            self.assertEqual(server.names, [None, *ALIASES])
             self.assertEqual(server.requests, [])
             page = self.client.get(self.access, secure=True)
             self.assertTrue(page.context["need_domain"])
@@ -197,12 +290,14 @@ class AutoRCITests(TestCase):
             self.assertNotContains(page, password)
             result = self.client.post(self.access, {"access": "domain", "hostname": HOST.upper()}, secure=True)
             self.assertRedirects(result, self.path, fetch_redirect_response=False)
-            self.assertEqual(server.names[1:], [HOST] * 3)
+            self.assertEqual(server.names[3:], [HOST] * 5)
             self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
-            self.assertEqual(server.requests[-1], ("/rci/show/version", HOST+":443"))
+            self.assertEqual(server.requests, [(p, HOST+":443") for p in ["/auth", "/auth", *DIAGNOSTICS]])
         c.refresh_from_db()
         self.assertEqual((c.endpoint, c.wg_tls_pin, c.password), (f"https://{HOST}:443", "", password))
         self.assertEqual((c.status, c.firmware), ("online", "5.1.9"))
+        self.assertEqual((c.device_model, c.uptime_seconds), ("Hopper (KN-3811)", 3660))
+        self.assertEqual(c.interfaces_data[0]["name"], "Home")
         self.assertTrue(c.wg_peer.firewall_enabled)
         self.assertEqual(self.peer.router.connections.count(), 1)
 
@@ -225,11 +320,14 @@ class AutoRCITests(TestCase):
                 self.assertEqual(profile.wg_tls_pin, "pending")
                 self.assertEqual(profile.endpoint, auto_endpoint(self.peer))
             self.assertEqual(server.requests, [])
-            self.assertEqual(server.names, [None, "my.keenetic.net", "my.netcraze.net", "f" * 24 + "." + suffix])
+            self.assertEqual(server.names, [None, *ALIASES, *ALIASES, "f" * 24 + "." + suffix])
             server.names.clear()
             result = self.client.post(self.access, {"access": "domain", "hostname": host}, secure=True)
             self.assertRedirects(result, self.path, fetch_redirect_response=False)
             server.requests.clear()
+            call_command("wg_check")
+            self.assertFalse(server.requests)
+            Connection.objects.update(checked_at=timezone.now() - timedelta(minutes=180))
             call_command("wg_check")
             self.assertIn(("/rci/show/version", host + ":443"), server.requests)
             self.assertEqual(set(server.names), {host})
@@ -273,7 +371,7 @@ class AutoRCITests(TestCase):
             self.assertEqual((c.password, c.username, c.wg_tls_pin), (old_password, "admin", "pending"))
             response = self.client.post(self.access, {**data, "wg_password": "test-secret"}, secure=True)
             self.assertRedirects(response, self.path, fetch_redirect_response=False)
-            self.assertEqual(len(server.requests), 7)
+            self.assertEqual(len(server.requests), 9)
             self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
             self.assertEqual(set(server.names), {HOST})
         c.refresh_from_db()
@@ -334,7 +432,7 @@ class AutoRCITests(TestCase):
             self.assertEqual(server.requests, [])
             result = self.client.post(self.access, {"access": "domain", "hostname": HOST}, secure=True)
             self.assertRedirects(result, self.path, fetch_redirect_response=False)
-            self.assertEqual(server.requests, [("/rci/show/version", HOST+":443")])
+            self.assertEqual(server.requests, [(p, HOST+":443") for p in DIAGNOSTICS])
             self.assertFalse(Connection.objects.get().wg_peer.firewall_http)
 
     def test_named_flow_cannot_replace_saved_pin_or_cross_routers(self):

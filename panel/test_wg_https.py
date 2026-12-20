@@ -70,7 +70,11 @@ class Keenetic(BaseHTTPRequestHandler):
         elif token == "allowed" or self.headers.get("Cookie") == "sid=ok" or self.headers.get("Authorization"):
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b'{"title": "5.1.9"}')
+            data = {"/": {"title": "5.1.9"},
+                    "/rci/show/version": {"title": "5.1.9", "model": "Hopper", "device": "KN-3811"},
+                    "/rci/show/system": {"uptime": 3660},
+                    "/rci/show/interface": [{"id": "Home", "type": "Bridge", "state": "up"}]}
+            self.wfile.write(json.dumps(data.get(self.path, {})).encode())
             return
         else:
             self.send_response(403)
@@ -101,7 +105,7 @@ def tls_router(*, require_sni=False, hostname=HOST):
 
         def select_certificate(sock, name, ctx):
             server.names.append(name)
-            if require_sni and name != hostname:
+            if require_sni and name != hostname and name not in getattr(server, "aliases", ()):
                 return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
 
         context.sni_callback = select_certificate

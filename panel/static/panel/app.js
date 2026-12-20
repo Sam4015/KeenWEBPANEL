@@ -1,3 +1,26 @@
+// Extract only the device name locally. Never submit the full ACME response.
+document.querySelector("input[data-acme]")?.addEventListener("paste", event => {
+  const text = event.clipboardData?.getData("text/plain").trim();
+  if (!text || !text.startsWith("{")) return;
+  event.preventDefault();
+  const field = event.currentTarget;
+  field.value = "";
+  field.setCustomValidity("Не найдено служебное имя. Вставьте значение default-domain.");
+  try {
+    const acme = JSON.parse(text).acme;
+    const name = acme?.["default-domain"];
+    if (typeof name === "string" && /^[a-f0-9]{24}\.(keenetic|netcraze)\.io$/i.test(name)
+        && acme["default-domain-certificate-valid"] !== false) {
+      field.value = name.toLowerCase();
+      field.setCustomValidity("");
+    }
+  } catch {}
+  field.reportValidity();
+});
+document.querySelector("input[data-acme]")?.addEventListener("input", event => {
+  event.currentTarget.setCustomValidity("");
+});
+
 document.querySelectorAll("#theme-toggle, [data-theme-toggle]").forEach(button => {
   button.addEventListener("click", () => {
     const root = document.documentElement;
@@ -345,8 +368,9 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
     write(element.querySelector("span"), label);
   }
   function updateTunnel(live) {
-    // Replace the setup instructions and empty metrics once after first login.
-    if (card.dataset.awaitAccess && live.connections[card.dataset.awaitAccess]?.status === "online"
+    // Replace setup instructions with the metrics or the SNI prompt once.
+    const access = live.connections[card.dataset.awaitAccess]?.status;
+    if (access && access !== "unknown" && access !== card.dataset.accessState
         && !document.querySelector("dialog[open]") && !card.contains(document.activeElement)) {
       location.reload();
       return;

@@ -266,6 +266,36 @@ class FirewallTests(TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_reconcile_after_post_before_probe_and_no_two_minute_rci_poll(self):
+        self.toggle()
+        def execute(task, peer_id):
+            task(peer_id)
+
+        with patch("panel.wg_views.enqueue", side_effect=execute), patch("panel.wg_views.refresh_apps") as health:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self.path + "apps/add/", {
+                    "name": "Example", "port": "2000", "scheme": "http", "lan_ip": LAN,
+                    "login_mode": "manual"}, secure=True)
+                self.assertEqual(response.status_code, 302)
+                health.assert_not_called()
+            self.assertTrue(self.peer.permits.get().attached)
+            health.assert_called_once_with(self.peer.pk)
+            self.server.destinations.clear()
+            with patch("panel.management.commands.wg_check.refresh_apps"):
+                call_command("wg_check")
+                self.assertFalse(self.server.destinations)
+                WireGuardPeer.objects.update(firewall_checked_at=timezone.now() - timedelta(minutes=180))
+                call_command("wg_check")
+                self.assertTrue(self.server.destinations)
+            self.failure = "offline"
+            with self.captureOnCommitCallbacks(execute=True):
+                app = self.peer.apps.get()
+                self.client.post(self.path + f"apps/{app.pk}/delete/", {"confirm": "delete"}, secure=True)
+            self.assertTrue(self.peer.permits.exists())
+            self.failure = ""
+            call_command("wg_check")
+            self.assertFalse(self.peer.permits.exists())
+
     def test_existing_future_ports_shared_permissions_and_revoke(self):
         manual = self.app(2222)
         first = self.app()

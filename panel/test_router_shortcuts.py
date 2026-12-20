@@ -38,6 +38,40 @@ class ShortcutTests(TransactionTestCase):
     def open(self, app):
         return self.client.post(self.base + f"apps/{app.pk}/open/", secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
 
+    def test_open_after_login_creates_one_shortcut_without_browser_credentials(self):
+        card = f"/routers/{self.router.pk}/"
+        url = self.base + "open-router/"
+        opts = dict(secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+        self.assertNotContains(self.client.get(card, **opts), url)
+        self.rci.status = "online"
+        self.rci.save()
+        page = self.client.get(card, **opts)
+        self.assertContains(page, url, count=1)
+        self.assertContains(page, "Открыть Keenetic")
+        self.assertContains(page, "каждые 180 минут")
+        self.assertEqual(self.client.get(url, **opts).status_code, 405)
+        self.assertEqual(self.client.post(url, secure=True).status_code, 400)
+        self.assertFalse(self.peer.apps.exists())
+        for _ in range(2):
+            response = self.client.post(url, {"auto": "on", "port": "9000"}, **opts)
+            self.assertContains(response, 'name="ticket"')
+            self.assertNotContains(response, "private-password")
+        app = self.peer.apps.get()
+        self.assertEqual((app.login_mode, app.port, app.encrypted_credentials), ("router", 443, ""))
+        self.assertEqual(ProxyGrant.objects.filter(app=app).count(), 2)
+        self.assertNotContains(self.client.get(card, **opts), url)
+        self.client.force_login(User.objects.create_user(username="other"))
+        self.assertEqual(self.client.post(url, **opts).status_code, 404)
+
+    def test_no_quick_open_for_existing_unrelated_app_on_the_same_port(self):
+        self.rci.status = "online"
+        self.rci.save()
+        app = self.peer.apps.create(name="Custom", scheme="https", port=443)
+        request = self.client.post(self.base + "open-router/", secure=True, HTTP_HOST=CONFIG["WG_PANEL_HOST"])
+        self.assertEqual(request.status_code, 400)
+        self.assertEqual(self.peer.apps.get().pk, app.pk)
+        self.assertFalse(ProxyGrant.objects.exists())
+
     @override_settings(WG_LAN_SLOTS=2)
     def test_preset_choices(self):
         url = self.base + "apps/add/"

@@ -182,6 +182,11 @@ def router_detail(request, pk):
         return render(request, "panel/removal.html", {"router": router, "peer": router.wg})
     panels = list(PanelLink.objects.filter(owner=request.user, router=router).order_by("kind", "name", "pk"))
     info = client_summary(router, panels)
+    if info["wg_connection"] and not info["router_app"]:
+        shortcut = wg_views.quick_router(info["peer"])
+        if shortcut:
+            info["routes"].insert(0, {"label": "WireGuard", "app": shortcut})
+            info["quick_router"] = True
     connections = info["connections"]
     chosen = request.GET.get("interfaces")
     if chosen:

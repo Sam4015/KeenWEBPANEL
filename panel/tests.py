@@ -292,11 +292,10 @@ class PanelFlowTests(TestCase):
         version_response = Mock()
         version_response.__enter__ = Mock(return_value=version_response)
         version_response.__exit__ = Mock(return_value=False)
-        version_response.read.return_value = b'{"model":"Keenetic Hopper","device":"KN-3811"}'
+        version_response.read.return_value = b'{"title":"5.1.10","model":"Keenetic Hopper","device":"KN-3811"}'
         opener = Mock()
         opener.open.return_value = version_response
         with (
-            patch("panel.management.commands.check_status.probe_connection", return_value=(True, "5.1.10")),
             patch("panel.management.commands.check_status.probe_firmware_update", return_value=None),
             patch("panel.management.commands.check_status.connection_opener", return_value=opener),
             patch("panel.management.commands.check_status.probe_system", return_value={"_error": "unsupported"}),
@@ -305,6 +304,8 @@ class PanelFlowTests(TestCase):
             refresh_connection(connection)
 
         connection.refresh_from_db()
+        opener.open.assert_called_once()
+        self.assertEqual(connection.firmware, "5.1.10")
         self.assertEqual(connection.device_model, "Keenetic Hopper (KN-3811)")
 
     def test_router_card_title_tracks_the_connection_name(self):

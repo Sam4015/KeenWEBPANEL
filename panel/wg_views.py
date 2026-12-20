@@ -23,9 +23,9 @@ from .client_summary import live_status
 from .models import Connection, DOMAIN_RE, LocalApp, PanelLink, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
-from .wg_firewall import FirewallError, peer_lock, pending
-from .wg_health import enqueue_checks, status_data
-from .wg_transport import (ROUTER_MODES, SNI_REQUIRED, app_target, read_peer_pin, router_autologin,
+from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
+from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
+from .wg_transport import (ROUTER_MODES, SNI_REQUIRED, app_target, initial_tls, read_peer_pin, router_autologin,
                            router_endpoint, tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
 
@@ -63,6 +63,20 @@ def entry_problem(request, app):
     return ""
 
 
+def reconcile_apps(peer_id):
+    sync_firewalls(peer_id)
+    refresh_apps(peer_id)
+
+
+def apps_changed(request, peer, app_id=None):
+    if peer.firewall_enabled or peer.permits.exists():
+        pending(peer)
+        # Dispatch only after the POST releases the per-peer lock.
+        request.wg_rules_peer = peer.pk
+    elif app_id is not None:
+        transaction.on_commit(lambda: enqueue_checks(peer.pk, app_id))
+
+
 def serialized(view):
     @wraps(view)
     def locked(request, pk, *args, **kwargs):
@@ -73,7 +87,11 @@ def serialized(view):
             return view(request, pk, *args, **kwargs)
         try:
             with peer_lock(router.wg.ip):
-                return view(request, pk, *args, **kwargs)
+                response = view(request, pk, *args, **kwargs)
+            peer_id = getattr(request, "wg_rules_peer", None)
+            if peer_id:
+                transaction.on_commit(lambda: enqueue(reconcile_apps, peer_id))
+            return response
         except FirewallError as exc:
             messages.error(request, str(exc))
             return redirect("router", pk=pk)
@@ -97,6 +115,7 @@ def firewall(request, router, enable):
     peer.firewall_message = ("Ожидается фоновая проверка." if enable else
                              "Ожидается отзыв разрешений." if peer.permits.exists() else "Управляемых правил нет.")
     peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
+    request.wg_rules_peer = peer.pk
     return redirect("router", pk=router.pk)
 
 
@@ -110,6 +129,8 @@ def action(request, pk, operation):
     if (operation in {"disable", "delete", "rotate", "firewall-on", "firewall-off"}
             and request.POST.get("confirm") != operation):
         return HttpResponseBadRequest("Подтвердите действие.")
+    if operation == "open-router":
+        return open_router(request, get_object_or_404(WireGuardPeer, router=router))
     if operation in {"firewall-on", "firewall-off"}:
         return firewall(request, router, operation == "firewall-on")
     try:
@@ -172,7 +193,7 @@ def revoke_shortcuts(peer):
 class CertificateNameForm(forms.Form):
     hostname = forms.CharField(label="Домен сертификата роутера", max_length=253, validators=[validate_domain],
                                widget=forms.TextInput(attrs={"autocapitalize": "none", "spellcheck": "false",
-                                                             "placeholder": "router.keenetic.pro"}))
+                                                             "placeholder": "Имя сертификата", "data-acme": ""}))
 
 
 def suggested_hostname(peer):
@@ -192,7 +213,7 @@ def suggested_hostname(peer):
 @serialized
 def access(request, pk):
     """Automatic HTTPS for existing clients. Never replace a working profile on a failed switch."""
-    from .management.commands.check_status import WG_LOGIN_REFUSED, probe_connection
+    from .management.commands.check_status import WG_LOGIN_REFUSED, read_status
 
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     current = getattr(peer, "rci", None)
@@ -262,9 +283,10 @@ def access(request, pk):
                 profile.update(endpoint=f"https://{host}:443", wg_tls_pin="")
             try:
                 if not named:
-                    profile["wg_tls_pin"] = read_peer_pin(peer)
+                    profile["endpoint"], profile["wg_tls_pin"] = initial_tls(peer)
                 test = Connection(**profile)
-                ok, version = probe_connection(test)
+                fields = read_status(test, timeout=3)
+                ok = test.status == Connection.Status.ONLINE
                 detail = test.diagnostic_message or "Проверьте доступ к HTTPS и данные входа."
             except InvalidToken:
                 ok, detail = False, "Не удалось прочитать сохранённые данные входа."
@@ -278,7 +300,7 @@ def access(request, pk):
                 messages.error(request, f"{detail} Старые настройки сохранены.")
                 return show()
         with transaction.atomic():
-            if named and not Connection.objects.select_for_update().filter(
+            if current and not Connection.objects.select_for_update().filter(
                     pk=current.pk, wg_peer=peer, endpoint=current.endpoint,
                     wg_tls_pin=current.wg_tls_pin, password=current.password).exists():
                 messages.error(request, "Настройки уже изменились. Обновите карточку.")
@@ -298,16 +320,15 @@ def access(request, pk):
             peer.firewall_http = False
             peer.save(update_fields=["firewall_http"])
             profile.update(status="unknown", checked_at=None, diagnostic_message="")
-            if named:
-                now = timezone.now()
-                profile.update(status="online", checked_at=now, firmware=version, firmware_at=now,
-                               diagnostic_message="Вход по HTTPS через WireGuard подтверждён.")
+            if saved or named:
+                profile.update(fields)
             Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
-    pending(peer)
-    if named:
+    if saved or named:
+        apps_changed(request, peer)
         messages.success(request, "Вход по HTTPS через WireGuard подтверждён. Настройки сохранены.")
     else:
-        messages.success(request, "Доступ сохранён. Панель проверит подключение автоматически в течение двух минут.")
+        pending(peer)
+        messages.success(request, "Доступ сохранён. Первая проверка пройдёт после подключения WireGuard.")
     return redirect("router", pk=pk)
 
 
@@ -541,6 +562,10 @@ def app_edit(request, pk, app_pk=None):
         preset = "custom" if request.method == "POST" else ""
     post = request.POST if request.method == "POST" else None
     if preset == "keenetic":
+        if request.method == "GET" and not app_pk and not link:
+            existing = peer.apps.filter(login_mode__in=ROUTER_MODES).first()
+            if existing:
+                return redirect("wg_app_edit", pk=pk, app_pk=existing.pk)
         form = RouterShortcutForm(post, instance=app, auto_id="app_%s")
     else:
         form = AppForm(post, instance=app, auto_id="app_%s")
@@ -563,8 +588,7 @@ def app_edit(request, pk, app_pk=None):
                 app.status, app.checked_at = "unknown", None
                 app.check_started_at, app.check_message = None, ""
                 form.save()
-                pending(peer)
-                transaction.on_commit(lambda: enqueue_checks(peer.pk, app.pk))
+                apps_changed(request, peer, app.pk)
             return redirect("router", pk=pk)
         except IntegrityError:
             form.add_error(None, "Этот адрес уже добавлен. Откройте настройки существующего приложения.")
@@ -598,13 +622,44 @@ def app_action(request, pk, app_pk, operation):
     if operation == "delete" and request.POST.get("confirm") == operation:
         with transaction.atomic():
             app.delete()
-            pending(app.peer)
+            apps_changed(request, app.peer)
         return redirect("router", pk=pk)
     if operation != "open":
         return HttpResponseBadRequest("Подтвердите действие.")
+    return open_app(request, app)
+
+
+def quick_router(peer):
+    """Offer the existing, verified management target without a setup form."""
+    endpoint = router_endpoint(peer)
+    if (not endpoint or endpoint.scheme != "https" or peer.rci.status != Connection.Status.ONLINE
+            or not peer.enabled or not peer.registered or peer.deleting or not proxy_enabled()):
+        return None
+    if peer.apps.filter(lan_ip="", scheme=endpoint.scheme, port=endpoint.port).exists():
+        return None
+    return LocalApp(peer=peer, name="Keenetic", scheme=endpoint.scheme, port=endpoint.port,
+                    login_mode=LocalApp.LoginMode.ROUTER)
+
+
+def open_router(request, peer):
+    # A second click may arrive from a card rendered before the first POST.
+    app = peer.apps.filter(login_mode__in=ROUTER_MODES).first() or quick_router(peer)
+    if not app:
+        return HttpResponseBadRequest("Обновите карточку и проверьте доступ к Keenetic.")
+    return open_app(request, app)
+
+
+def open_app(request, app):
     problem = entry_problem(request, app)
     if problem:
         return HttpResponseBadRequest(problem)
+    if not app.pk:
+        try:
+            with transaction.atomic():
+                app.save(force_insert=True)
+                apps_changed(request, app.peer, app.pk)
+        except IntegrityError:
+            return HttpResponseBadRequest("Этот адрес уже добавлен. Обновите карточку.")
     ticket = secrets.token_urlsafe(32)
     grant = ProxyGrant.objects.create(
         app=app, session_id=request.session.session_key, host_id=uuid.uuid4(),

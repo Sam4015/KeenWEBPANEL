@@ -46,7 +46,7 @@
     </details>
     <details class="wg-firewall" id="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
       <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>
-      <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Проверка каждые две минуты. Ручные правила сохраняются.</p>
+      <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Сверка при изменениях и каждые 180 минут. Ручные правила сохраняются.</p>
       <p role="status" data-rules-note{% if not peer.firewall_message %} hidden{% endif %}><span data-live="rules">{{ live.fields.rules }}</span><small data-live="rules_checked">{{ live.fields.rules_checked }}</small></p>
       {% if peer.permits.exists %}
         <details><summary>Списки под контролем панели</summary>

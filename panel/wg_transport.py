@@ -1,13 +1,14 @@
 """Pin WireGuard RCI sockets to the router, independently of the TLS name."""
 import hashlib
 import http.client
+import json
 import re
 import secrets
 import socket
 import ssl
 from ipaddress import ip_address
 from urllib.parse import urlsplit
-from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
 from cryptography import x509
 from django.conf import settings
@@ -159,15 +160,73 @@ def tls_diagnostic(error):
     return "Не удалось получить сертификат через WireGuard. Проверьте доступ к HTTPS на порту 443."
 
 
-def read_peer_pin(peer):
+def peer_certificate(peer, hostname, timeout):
     """TLS handshake only. No credentials, proxy, DNS, HTTP or redirects."""
-    if peer.tunnel[0] != "online" or target(peer, "https", 443) != auto_endpoint(peer):
+    if peer.deleting or peer.tunnel[0] != "online" or target(peer, "https", 443) != auto_endpoint(peer):
         raise OSError("Waiting for WireGuard")
     with (device_socket(peer.ip) if settings.WG_LAN_SLOTS else device_socket()) as sock:
-        sock.settimeout(5)
+        sock.settimeout(timeout)
         sock.connect((peer.ip, 443))
-        with pin_context().wrap_socket(sock, server_hostname=peer.ip) as channel:
-            return fingerprint(channel.getpeercert(binary_form=True))
+        with pin_context().wrap_socket(sock, server_hostname=hostname) as channel:
+            return channel.getpeercert(binary_form=True)
+
+
+def read_peer_pin(peer):
+    return fingerprint(peer_certificate(peer, peer.ip, 5))
+
+
+DEVICE_NAME = re.compile(r"[a-f0-9]{24}[.](?:keenetic|netcraze)[.]io")
+
+
+def discover_name(peer, alias):
+    # A SAN is only a hint. The final origin must pass full TLS verification.
+    cert = x509.load_der_x509_certificate(peer_certificate(peer, alias, 2))
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    names = {name.lower() for name in san.get_values_for_type(x509.DNSName)}
+    devices = [name for name in names if DEVICE_NAME.fullmatch(name)]
+    if devices:
+        return devices[0] if len(devices) == 1 else None
+    if alias not in names:
+        return None
+
+    # Only a CA-verified local alias may supply public ACME metadata.
+    # Fresh opener: no credentials, cookies, proxies, DNS or redirect following.
+    origin = f"https://{alias}:443"
+    opener = build_opener(*handlers(origin, peer.ip))
+    with opener.open(origin + "/rci/show/acme", timeout=2) as response:
+        data = json.loads(response.read(16384))
+    acme = data.get("acme") if isinstance(data, dict) else None
+    if isinstance(acme, dict) and acme.get("default-domain-certificate-valid") is True:
+        name = acme.get("default-domain")
+        if isinstance(name, str) and DEVICE_NAME.fullmatch(name.lower()):
+            return name.lower()
+
+
+def initial_tls(peer):
+    """Prefer the original VPN IP. Try local aliases only on a first-contact SNI alert."""
+    try:
+        return auto_endpoint(peer), read_peer_pin(peer)
+    except ssl.SSLError as error:
+        if tls_diagnostic(error) != SNI_REQUIRED:
+            raise
+        for alias in ("my.keenetic.net", "my.netcraze.net"):
+            try:
+                name = discover_name(peer, alias)
+                if name:
+                    return f"https://{name}:443", ""
+            except (OSError, ValueError, RecursionError, http.client.HTTPException,
+                    x509.ExtensionNotFound, x509.DuplicateExtension):
+                continue
+        raise
+
+
+def pending_profile(connection):
+    peer = connection.wg_peer
+    return Connection.objects.filter(
+        pk=connection.pk, wg_peer_id=peer.pk, wg_peer__public=peer.public, wg_peer__deleting=False,
+        wg_peer__enabled=True, wg_peer__registered=True, endpoint=connection.endpoint,
+        username=connection.username, auth_method=connection.auth_method,
+        password=connection.password, wg_tls_pin="pending")
 
 
 def enroll(connection):
@@ -177,13 +236,13 @@ def enroll(connection):
     if (peer.deleting or peer.router_id != connection.router_id or connection.endpoint != auto_endpoint(peer)
             or peer.tunnel[0] != "online"):
         raise OSError("Waiting for WireGuard")
-    pin = read_peer_pin(peer)
-    # A parallel check, changed credentials, deletion or rotation wins over this probe.
-    updated = Connection.objects.filter(
-        pk=connection.pk, wg_peer_id=peer.pk, wg_peer__public=peer.public, wg_peer__deleting=False,
-        wg_peer__enabled=True, wg_peer__registered=True, endpoint=connection.endpoint,
-        password=connection.password, wg_tls_pin="pending").update(wg_tls_pin=pin)
-    if not updated:
+    endpoint, pin = initial_tls(peer)
+    # A discovered name must pass normal CA verification and login first.
+    if not pin:
+        if not pending_profile(connection).exists():
+            raise OSError("Stale enrollment")
+        return endpoint
+    if not pending_profile(connection).update(wg_tls_pin=pin):
         raise OSError("Stale enrollment")
     connection.wg_tls_pin = pin
 
