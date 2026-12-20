@@ -8,12 +8,15 @@
     {% if replace_login %}
       <p>Введите данные для входа в сам Keenetic. Панель проверит их через WireGuard перед сохранением.</p>
     {% elif need_domain %}
-      <p>Для HTTPS укажите имя из сертификата Keenetic. Подключение останется внутри WireGuard.</p>
+      <p>Роутер запросил имя сертификата. Можно проверить другой адрес внутри туннеля или указать имя.</p>
     {% elif not pin %}
       <p>Панель проверит HTTPS через туннель на порту 443. Некоторые роутеры требуют имя из сертификата.</p>
     {% endif %}
+    {% if local_form and not replace_login %}
+      {% include "panel/ip_access.html" %}
+    {% endif %}
     {% if domain_form %}
-      <details{% if need_domain %} open{% endif %}>
+      <details{% if need_domain and not local_open or domain_form.errors or replace_login %} open{% endif %}>
         <summary>Подключить по имени сертификата</summary>
         <form method="post" class="form-card">{% csrf_token %}
           {{ domain_form.as_p }}
@@ -37,7 +40,7 @@
         <small>Перейдём с HTTP на HTTPS только после успешной проверки. Если вы добавили вход в Keenetic, панель обновит и его.</small>
       </form>
     {% endif %}
-    {% if not replace_login %}
+    {% if not replace_login and not configured_name %}
     {% if saved or need_domain %}
       <details{% if login.errors %} open{% endif %}><summary>Ввести другие данные для входа по IP</summary>
     {% endif %}

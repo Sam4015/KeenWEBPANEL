@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from django import forms
 from django.conf import settings
 from . import wg_firewall, wg_health, wg_setup, wg_views, wireguard
+from .wg_transport import router_lan
 from .client_summary import client_summary, connection_state, https_origin, latest
 
 from django.contrib import messages
@@ -174,6 +175,16 @@ def clients(request):
 
 
 @must_rotate
+@require_POST
+def dismiss_removal(request, notice_id):
+    # A receipt is independent of the client, lease and pending cleanup jobs.
+    RemovalNotice.objects.filter(owner=request.user, pk=notice_id).delete()
+    if request.headers.get("Accept") == "application/json":
+        return JsonResponse({"dismissed": True})
+    return redirect("clients")
+
+
+@must_rotate
 def router_detail(request, pk):
     router = get_object_or_404(
         Router.objects.select_related("wg", "wireguardlease").prefetch_related("connections", "wg__apps"),
@@ -194,7 +205,15 @@ def router_detail(request, pk):
     source = info["interfaces"]
     info["active_interfaces"] = sum(row.get("status_key") == "online" for row in source.interface_items) if source else 0
     if not info["wg_connection"]:
+        info["wg_existing_form"] = wg_setup.LocalAccess(auto_id="existing_%s")
         info["rci_sources"] = [option for _, option in wg_setup.source_options(connections, info["peer"])]
+    else:
+        try:
+            url = urlsplit(info["wg_connection"].endpoint)
+            destination = router_lan(info["peer"], url) or info["peer"].ip
+            info["rci_destination"] = f"{destination}:{url.port}"
+        except ValueError:
+            info["rci_destination"] = "проверьте порт"
     info["setup_wg"] = request.GET.get("setup") == "wg"
     info["pairing"] = wg_setup.pairing(info["peer"], info["wg_connection"])
     try:
@@ -242,7 +261,7 @@ def router_delete(request, pk):
             messages.warning(request, "Ожидаем подтверждения от хаба. Панель повторит удаление автоматически.")
             return redirect("clients")
     if not cleanup:
-        messages.success(request, f"Клиент «{router.name}» и его данные удалены.")
+        messages.success(request, f"Клиент «{router.name}» и его данные удалены.", extra_tags="client-removed")
     return redirect("clients")
 
 
@@ -326,16 +345,18 @@ def router_add(request):
             return redirect("routers")
         name = RouterNameForm(request.POST)
         login = wg_setup.RouterLogin(request.POST, auto_id="new_%s", use_required_attribute=False) if request.POST.get("wg_password") else None
-        if not name.is_valid() or (login and not login.is_valid()):
+        local = wg_setup.LocalAccess(request.POST, auto_id="new_%s") if login else None
+        if not name.is_valid() or (login and (not login.is_valid() or not local.is_valid())):
             return render(request, "panel/routers.html", {
                 "wg_name_error": name["name"].errors, "client_create_auto_open": True,
+                "wg_local_form": local or wg_setup.LocalAccess(auto_id="new_%s"),
                 "wg_login_form": login or wg_setup.RouterLogin(auto_id="new_%s", use_required_attribute=False),
                 "client_create_form": ClientCreateForm(initial={
                     "method": "direct", "name": name.cleaned_data.get("name", "")}, auto_id="new_%s"),
             })
         router = Router.objects.create(owner=request.user, name=name.cleaned_data["name"])
         try:
-            wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True, login=login))
+            wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True, login=login, local=local))
         except wireguard.HubError as exc:
             messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
         return redirect(reverse("router", args=[router.pk]) + "?setup=wg")
@@ -524,10 +545,13 @@ def connection_check(request, pk, connection_pk):
         # version, model, uptime, system data and network interfaces from RCI.
         connection = refresh_connection(connection) or connection
         connection.refresh_from_db()
+    except Connection.DoesNotExist:
+        return redirect("clients")
     except Exception:
-        connection.checked_at = timezone.now()
-        connection.diagnostic_message = "Проверка не завершена. Повторите попытку и проверьте доступ к веб-интерфейсу."
-        connection.save(update_fields=["checked_at", "diagnostic_message"])
+        updated = Connection.objects.filter(pk=connection_pk, router__owner=request.user, router_id=pk).update(
+            checked_at=timezone.now(), diagnostic_message="Проверка не завершена. Повторите попытку и проверьте доступ к веб-интерфейсу.")
+        if not updated:
+            return redirect("clients")
         if request.headers.get("Accept") == "application/json":
             return JsonResponse({"status": "error"})
         messages.error(request, f"Не удалось обновить данные подключения «{connection.name}». Проверьте адрес и авторизацию.")
@@ -540,7 +564,8 @@ def connection_check(request, pk, connection_pk):
         messages.success(request, f"Данные роутера «{connection.name}» и время работы обновлены.")
     else:
         detail = connection.diagnostic_message or "Роутер не ответил на проверку."
-        messages.warning(request, f"Не удалось получить свежие данные от «{connection.name}»: {detail}")
+        messages.warning(request, f"Не удалось получить свежие данные от «{connection.name}»: {detail}",
+                         extra_tags=f"check-alert check-{connection.pk}")
     if request.POST.get("return_to") == "clients":
         return redirect("clients")
     return redirect("router", pk=pk)
@@ -770,6 +795,7 @@ urlpatterns = [
     path("routers/<int:pk>/connections/<int:connection_pk>/update/", firmware_update, name="firmware_update"),
     path("routers/<int:pk>/connections/<int:connection_pk>/reboot/", router_reboot, name="router_reboot"),
     path("clients/", clients, name="clients"),
+    path("clients/notices/<int:notice_id>/dismiss/", dismiss_removal, name="dismiss_removal"),
     path("panels/", panels, name="panels"),
     path("panels/edit/", panels_edit, name="panels_edit"),
     path("settings/", settings_view, name="settings"),

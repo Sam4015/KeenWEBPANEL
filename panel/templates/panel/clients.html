@@ -7,7 +7,11 @@
   {% if clients %}<label class="search"><svg><use href="#i-search"/></svg><input type="search" aria-label="Поиск клиентов" placeholder="Имя или модель" data-search></label>{% endif %}
 </header>
 {% for receipt in removals %}
-  <div class="notice {% if receipt.result == 'confirmed' %}success{% else %}warning{% endif %}" role="status">
+  <div class="notice removal-receipt {% if receipt.result == 'confirmed' %}success{% else %}warning{% endif %}" role="status">
+    <form method="post" action="{% url 'dismiss_removal' receipt.pk %}" data-dismiss-removal>
+      {% csrf_token %}
+      <button class="square" type="submit" aria-label="Закрыть уведомление об удалении {{ receipt.name }}"><svg><use href="#i-close"/></svg></button>
+    </form>
     <strong>Клиент «{{ receipt.name }}» удалён. Ключ на сервере отозван.</strong>
     <p>{{ receipt.get_result_display }}</p>
   </div>

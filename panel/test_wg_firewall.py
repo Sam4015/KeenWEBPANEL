@@ -234,6 +234,25 @@ class FirewallTests(TestCase):
         self.assertEqual(set(self.server.destinations), {(VPN, 443)})
         self.assertEqual(set(self.server.names), {None})
 
+    def test_local_https_rci_manages_only_selected_peer(self):
+        from .wg_transport import read_peer_pin
+        self.peer.checked_at = self.peer.handshake = timezone.now()
+        self.peer.save()
+        self.rci.endpoint = f"https://{LAN}:443"
+        self.rci.wg_tls_pin = read_peer_pin(self.peer, LAN)
+        self.rci.save()
+        self.toggle()
+        self.app(2000)
+        self.sync()
+        permit = self.peer.permits.get()
+        self.assertTrue(permit.attached)
+        self.assertEqual(permit.device, "Wireguard1")
+        self.toggle(False)
+        self.sync()
+        self.assertFalse(self.peer.permits.exists())
+        self.assertEqual(set(self.server.destinations), {(LAN, 443)})
+        self.assertEqual(set(self.server.names), {None})
+
     def test_explicit_internal_http_is_pinned_and_can_manage_rules(self):
         self.toggle()
         self.app(2000)

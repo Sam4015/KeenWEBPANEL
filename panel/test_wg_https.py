@@ -90,12 +90,12 @@ class Keenetic(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(200)
-        self.send_header("Set-Cookie", "sid=ok; Secure; Path=/")
+        self.send_header("Set-Cookie", "sid=ok; Path=/" if getattr(self.server, "plain", False) else "sid=ok; Secure; Path=/")
         self.end_headers()
 
 
 @contextmanager
-def tls_router(*, require_sni=False, hostname=HOST):
+def tls_router(*, require_sni=False, hostname=HOST, plain=False):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Keenetic) as server:
         path = Path(folder)
         certificate(path, hostname)
@@ -109,9 +109,16 @@ def tls_router(*, require_sni=False, hostname=HOST):
                 return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
 
         context.sni_callback = select_certificate
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.plain = plain
+        server.slots = []
+        if not plain:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
 
         class Dial(socket.socket):
+            def __init__(self, peer_ip=None):
+                super().__init__()
+                server.slots.append(peer_ip)
+
             def connect(self, address):
                 server.destinations.append(address)
                 super().connect(server.server_address)

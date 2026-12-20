@@ -103,6 +103,20 @@ document.querySelectorAll("select[data-wg-rci]").forEach(scheme=>{
   showFields();
 });
 
+document.querySelectorAll("[data-ip-choices]").forEach(box => {
+  const select = box.querySelector("select");
+  const consent = box.querySelector("[data-http-consent]");
+  const checkbox = consent.querySelector("input");
+  function sync() {
+    consent.hidden = checkbox.disabled = !select.value.startsWith("http-");
+    if (checkbox.disabled) checkbox.checked = false;
+    checkbox.required = !checkbox.disabled && !select.form.classList.contains("wg-setup");
+  }
+  select.addEventListener("change", () => { checkbox.checked = false; sync(); });
+  select.form.addEventListener("reset", () => setTimeout(sync, 0));
+  sync();
+});
+
 const clientDialog = document.querySelector("#client-create-dialog");
 if (clientDialog) {
   const form = clientDialog.querySelector("[data-create]");
@@ -121,6 +135,7 @@ if (clientDialog) {
   function setupActions() {
     const managed = form.elements.via.value === "wg" && !!form.elements.wg_password?.value;
     form.querySelector("[data-managed-setup]").hidden = !managed;
+    form.querySelector("[data-managed-setup] fieldset").disabled = !managed;
     form.querySelector("[data-allow-rules]").disabled = !managed;
     form.querySelector("[data-tunnel-only]").hidden = managed;
     const standard = form.querySelector("[data-standard-create]");
@@ -196,6 +211,23 @@ document.querySelectorAll("[data-modal]").forEach(button => {
 document.querySelectorAll("[data-dismiss]").forEach(button => {
   button.addEventListener("click", () => button.closest("dialog").close());
 });
+document.querySelectorAll(".client-removed").forEach(note => setTimeout(() => note.remove(), 5000));
+document.querySelectorAll("[data-dismiss-removal]").forEach(form => {
+  const note = form.closest(".removal-receipt");
+  const success = note.classList.contains("success");
+  const dismiss = async () => {
+    if (!note.isConnected) return;
+    if (success) note.remove();
+    try {
+      const result = await fetch(form.action, {method: "POST", body: new FormData(form),
+        credentials: "same-origin", mode: "same-origin", redirect: "error", headers: {Accept: "application/json"}});
+      if (result.ok && (await result.json()).dismissed) note.remove();
+    } catch { /* Leave unacknowledged warnings visible. */ }
+  };
+  form.addEventListener("submit", event => { event.preventDefault(); dismiss(); });
+  if (success) setTimeout(dismiss, 5000);
+});
+
 const deleting = [...document.querySelectorAll("[data-deleting]")];
 if (deleting.length) {
   const clients = document.querySelector("main").dataset.clientsUrl;
@@ -396,7 +428,8 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
 document.querySelectorAll("[data-app-status-url]").forEach(card => {
   const rows = new Map(Array.from(card.querySelectorAll("[data-app-health]"), row => [row.dataset.appHealth, row]));
   const tunnel = card.querySelector("[data-live-tunnel]");
-  if (!rows.size && !tunnel) return;
+  const isCard = card.hasAttribute("data-router-card");
+  if (!rows.size && !isCard) return;
   let timer, loading = false, quick = 5;
   const notice = card.querySelector("[data-health-notice]");
   function write(element, text) {
@@ -409,6 +442,10 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
   }
   function updateTunnel(live) {
     // Replace setup instructions with the metrics or the SNI prompt once.
+    document.querySelectorAll(".notice.check-alert").forEach(note => {
+      const id = note.className.match(/\bcheck-(\d+)\b/)?.[1];
+      if (id && (!live.connections[id] || live.connections[id].status === "online")) note.remove();
+    });
     const access = live.connections[card.dataset.awaitAccess]?.status;
     if (access && access !== "unknown" && access !== card.dataset.accessState
         && !document.querySelector("dialog[open]")
@@ -442,8 +479,17 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
         credentials: "same-origin", mode: "same-origin", cache: "no-store",
         redirect: "error", signal: controller.signal
       });
+      if (!response.ok && response.status !== 404) throw new Error();
+      const {apps, live, deleting, missing} = await response.json();
+      if (isCard && ((response.status === 404 && missing) || (response.ok && deleting))) {
+        location.replace(document.querySelector("main").dataset.clientsUrl);
+        return;
+      }
       if (!response.ok) throw new Error();
-      const {apps, live} = await response.json();
+      if (isCard && !!tunnel !== !!live) {
+        location.reload();
+        return;
+      }
       if (tunnel) updateTunnel(live);
       for (const app of apps) {
         const row = rows.get(String(app.id));
@@ -461,13 +507,13 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
         reason.hidden = !app.message;
         if (app.status === "unknown") waiting = true;
       }
-      notice.hidden = true;
+      if (notice) notice.hidden = true;
     } catch {
       if (tunnel) {
         badge(tunnel, "unknown", "Нет свежих данных");
         badge(card.querySelector("[data-live-client]"), "unknown", "Нет свежих данных");
       }
-      notice.hidden = false;
+      if (notice) notice.hidden = false;
     } finally {
       clearTimeout(timeout);
       loading = false;

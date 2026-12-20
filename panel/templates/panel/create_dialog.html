@@ -2,7 +2,7 @@
   <div class="between"><h2 id="create-title">Новый клиент</h2>
     <button class="square" type="button" aria-label="Закрыть" data-close-client-dialog data-return-to-overview="{% url 'overview' %}"><svg><use href="#i-close"/></svg></button>
   </div>
-  <form method="post" action="{% url 'router_add' %}" class="client-create-form" data-create{% if form.errors and form.endpoint or wg_login_form.errors %} data-retry{% endif %}>
+  <form method="post" action="{% url 'router_add' %}" class="client-create-form" data-create{% if form.errors and form.endpoint or wg_login_form.errors or wg_local_form.errors %} data-retry{% endif %}>
     {% csrf_token %}
     {% if form.craze_domain %}
       {{ form.as_p }}<button class="primary wide">Создать клиента</button>
@@ -32,8 +32,13 @@
       <fieldset data-wg-intro disabled>
         <p>Введите данные Keenetic, затем импортируйте конфиг и включите туннель на роутере.</p>
         {{ wg_login_form.as_p }}
+        {% if wg_local_form.errors %}<small class="warning">Проверьте адрес и согласие на HTTP после ввода пароля.</small>{% endif %}
         <small data-tunnel-only>Без пароля создадим только туннель.</small>
         <div data-managed-setup hidden>
+          <details class="local-access"{% if wg_local_form.errors or wg_local_form.wg_address.value %} open{% endif %}>
+            <summary>Подключение по IP без домена</summary>
+            <fieldset>{% include "panel/ip_choices.html" with choices=wg_local_form %}</fieldset>
+          </details>
           <small>После входа панель разрешит доступ от хаба к портам добавленных приложений. При удалении отзовёт только свои правила.</small>
           <button type="submit" class="primary wide" name="allow_rules" value="yes" data-allow-rules>Создать и настроить правила</button>
         </div>

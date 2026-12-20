@@ -36,6 +36,21 @@ def target(peer, scheme, port, lan_ip=""):
 ROUTER_MODES = (LocalApp.LoginMode.ROUTER, LocalApp.LoginMode.ROUTER_AUTO)
 
 
+def lan_address(peer_ip=None):
+    """Only the single router LAN address in the hub's isolated slot layout."""
+    if settings.WG_LAN_SLOTS:
+        try:
+            slot(peer_ip or str(network()[2]))
+            return settings.WG_LAN_IP
+        except (HubError, ValueError):
+            pass
+    return ""
+
+
+def router_lan(peer, url):
+    return url.hostname if url.hostname == lan_address(peer.ip) else ""
+
+
 def router_endpoint(peer):
     """Only the management origin stored for this peer. Never accept a URL from a shortcut."""
     rci = getattr(peer, "rci", None)
@@ -43,14 +58,17 @@ def router_endpoint(peer):
         return None
     try:
         url = urlsplit(rci.endpoint)
+        lan = router_lan(peer, url)
         if rci.wg_tls_pin:
-            if valid_pin(rci.wg_tls_pin) and rci.endpoint == auto_endpoint(peer):
+            if valid_pin(rci.wg_tls_pin) and rci.endpoint == auto_endpoint(peer, lan):
                 return url
             return None
         if url.scheme == "https" and DOMAIN_RE.fullmatch(url.hostname or ""):
             host = url.hostname
         elif url.scheme == "http":
-            host = peer.ip
+            if lan and (not peer.firewall_http or url.port != 80):
+                return None
+            host = lan or peer.ip
         else:
             return None
         if url.port and rci.endpoint == f"{url.scheme}://{host}:{url.port}":
@@ -62,7 +80,8 @@ def router_endpoint(peer):
 
 def router_autologin(peer):
     url = router_endpoint(peer)
-    return bool(url and url.scheme == "https" and peer.rci.auth_method == "digest"
+    return bool(url and (url.scheme == "https" or (peer.firewall_http and peer.rci.status == "online"))
+                and peer.rci.auth_method == "digest"
                 and peer.rci.username and peer.rci.password.startswith("fernet$"))
 
 
@@ -71,7 +90,7 @@ def app_target(app):
     if app.login_mode not in ROUTER_MODES:
         return address
     url = router_endpoint(app.peer)
-    if not url or app.lan_ip or (url.scheme, url.port) != (app.scheme, app.port):
+    if not url or app.lan_ip != router_lan(app.peer, url) or (url.scheme, url.port) != (app.scheme, app.port):
         raise OSError("Router endpoint changed")
     if app.login_mode == LocalApp.LoginMode.ROUTER_AUTO and not router_autologin(app.peer):
         raise OSError("Router credentials unavailable")
@@ -86,9 +105,12 @@ def valid_endpoint(connection, url):
         peer = connection.wg_peer
         if connection.router_id != peer.router_id or not connection.password or not url.port:
             return False
-        expected = target(peer, url.scheme, url.port)
+        lan = router_lan(peer, url)
+        expected = target(peer, url.scheme, url.port, lan)
         if connection.wg_tls_pin:
-            return valid_pin(connection.wg_tls_pin) and connection.endpoint == auto_endpoint(peer)
+            return valid_pin(connection.wg_tls_pin) and connection.endpoint == auto_endpoint(peer, lan)
+        if lan and (url.scheme != "http" or url.port != 80 or not peer.firewall_http):
+            return False
         if url.scheme == "https":
             if not DOMAIN_RE.fullmatch(url.hostname or ""):
                 return False
@@ -118,8 +140,8 @@ def device_socket(peer_ip=None):
         raise
 
 
-def auto_endpoint(peer):
-    return f"https://{peer.ip}:443"
+def auto_endpoint(peer, lan=""):
+    return f"https://{lan or peer.ip}:443"
 
 
 def valid_pin(value):
@@ -142,7 +164,8 @@ def fingerprint(der):
     return hashlib.sha256(der).hexdigest()
 
 
-SNI_REQUIRED = "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера."
+SNI_REQUIRED = "Keenetic требует имя сертификата (SNI). В настройках доступа проверьте другой IP или укажите имя сертификата."
+SNI_MESSAGES = (SNI_REQUIRED, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
 
 
 def tls_diagnostic(error):
@@ -160,19 +183,20 @@ def tls_diagnostic(error):
     return "Не удалось получить сертификат через WireGuard. Проверьте доступ к HTTPS на порту 443."
 
 
-def peer_certificate(peer, hostname, timeout):
+def peer_certificate(peer, hostname, timeout, lan=""):
     """TLS handshake only. No credentials, proxy, DNS, HTTP or redirects."""
-    if peer.deleting or peer.tunnel[0] != "online" or target(peer, "https", 443) != auto_endpoint(peer):
+    if (peer.deleting or peer.tunnel[0] != "online"
+            or target(peer, "https", 443, lan) != auto_endpoint(peer, lan)):
         raise OSError("Waiting for WireGuard")
     with (device_socket(peer.ip) if settings.WG_LAN_SLOTS else device_socket()) as sock:
         sock.settimeout(timeout)
-        sock.connect((peer.ip, 443))
+        sock.connect((lan or peer.ip, 443))
         with pin_context().wrap_socket(sock, server_hostname=hostname) as channel:
             return channel.getpeercert(binary_form=True)
 
 
-def read_peer_pin(peer):
-    return fingerprint(peer_certificate(peer, peer.ip, 5))
+def read_peer_pin(peer, lan=""):
+    return fingerprint(peer_certificate(peer, lan or peer.ip, 5, lan))
 
 
 DEVICE_NAME = re.compile(r"[a-f0-9]{24}[.](?:keenetic|netcraze)[.]io")
@@ -233,10 +257,15 @@ def enroll(connection):
     if not connection.wg_peer_id or connection.wg_tls_pin != "pending":
         return
     peer = connection.wg_peer
-    if (peer.deleting or peer.router_id != connection.router_id or connection.endpoint != auto_endpoint(peer)
+    lan = router_lan(peer, urlsplit(connection.endpoint))
+    if (peer.deleting or peer.router_id != connection.router_id or connection.endpoint != auto_endpoint(peer, lan)
             or peer.tunnel[0] != "online"):
         raise OSError("Waiting for WireGuard")
-    endpoint, pin = initial_tls(peer)
+    # An explicit LAN profile stays on that address, including certificate renewal.
+    if lan:
+        endpoint, pin = connection.endpoint, read_peer_pin(peer, lan)
+    else:
+        endpoint, pin = initial_tls(peer)
     # A discovered name must pass normal CA verification and login first.
     if not pin:
         if not pending_profile(connection).exists():
@@ -270,8 +299,13 @@ class PeerHandler(HTTPSHandler, HTTPHandler):
         self.origin = urlsplit(endpoint)
         self.peer_ip = peer_ip
         self.pin = pin
+        self.destination = peer_ip
+        if self.origin.hostname != peer_ip and self.origin.hostname == lan_address(peer_ip):
+            self.destination = self.origin.hostname
+            if endpoint not in (f"https://{self.destination}:443", f"http://{self.destination}:80"):
+                raise OSError("Unexpected LAN endpoint")
         if pin:
-            if not valid_pin(pin) or endpoint != f"https://{peer_ip}:443":
+            if not valid_pin(pin) or endpoint != f"https://{self.destination}:443":
                 raise OSError("Unexpected TLS pin")
             super().__init__(context=pin_context())
         else:
@@ -299,10 +333,12 @@ class PeerHandler(HTTPSHandler, HTTPHandler):
     def connect_peer(self, address, timeout, source_address):
         if address != (self.origin.hostname, self.origin.port) or ip_address(self.peer_ip) not in network():
             raise OSError("Unexpected WireGuard destination")
+        if self.destination != self.peer_ip and self.destination != lan_address(self.peer_ip):
+            raise OSError("WireGuard LAN isolation changed")
         sock = device_socket(self.peer_ip) if settings.WG_LAN_SLOTS else device_socket()
         try:
             sock.settimeout(min(timeout, 8))
-            sock.connect((self.peer_ip, self.origin.port))
+            sock.connect((self.destination, self.origin.port))
             return sock
         except Exception:
             sock.close()

@@ -334,6 +334,95 @@ class AutoRCITests(TestCase):
             with override_settings(WG_LAN_IP="127.0.0.1"):
                 self.assertNotContains(self.client.get(self.access, secure=True), "/rci/show/acme")
 
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_two_peers_same_lan_separate_sockets_and_pins(self):
+        self.create(wg_address="tls-192.168.1.1")
+        self.online()
+        first = self.peer
+        self.data["name"] = "Second"
+        self.data["wg_address"] = "tls-192.168.1.1"
+        self.client.post("/routers/add/", self.data, secure=True)
+        self.peer = WireGuardPeer.objects.exclude(pk=first.pk).get()
+        self.online()
+        first.handshake = first.checked_at = timezone.now()
+        first.save()
+        self.assertNotEqual(first.ip, self.peer.ip)
+        for peer in (first, self.peer):
+            c = Connection.objects.get(wg_peer=peer)
+            with tls_router() as server:
+                refresh_connection(c)
+                self.assertEqual(c.status, "online")
+                self.assertEqual(c.endpoint, "https://192.168.1.1:443")
+                self.assertEqual(set(server.slots), {peer.ip})
+                self.assertEqual(set(server.destinations), {("192.168.1.1", 443)})
+                self.assertEqual(set(server.names), {None})
+                self.assertEqual(c.wg_tls_pin, read_peer_pin(peer, "192.168.1.1"))
+            with tls_router() as changed:
+                self.assertFalse(probe_connection(c)[0])
+                self.assertFalse(changed.requests)
+        with override_settings(WG_LAN_SLOTS=0), patch("panel.wg_transport.device_socket") as dial:
+            self.assertFalse(probe_connection(c)[0])
+            self.assertIsNone(router_endpoint(c.wg_peer))
+            dial.assert_not_called()
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_local_http_requires_consent_and_no_arbitrary_destinations(self):
+        for addr, consent in [("http-vpn", ""), ("http-192.168.1.1", ""), ("http-10.77.0.3", "on"),
+                              ("tls-127.0.0.1", "on"), ("http-192.168.1.1:2222", "on")]:
+            result = self.client.post("/routers/add/", {**self.data, "wg_address": addr, "wg_http": consent}, secure=True)
+            self.assertTrue(result.context["wg_local_form"].errors)
+            self.assertFalse(Router.objects.exists())
+        self.hub.assert_not_called()
+        self.create(wg_address="http-vpn", wg_http="on", allow_rules="yes")
+        with tls_router(plain=True) as server:
+            call_command("wg_check")
+            self.assertFalse(server.requests)
+            self.online()
+            call_command("wg_check")
+            c = Connection.objects.get()
+            self.assertEqual(c.status, "online")
+            self.assertTrue(c.wg_peer.firewall_http and c.wg_peer.firewall_enabled)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 80)})
+            self.assertEqual(set(server.slots), {self.peer.ip})
+            self.assertContains(self.client.get(self.path, secure=True), "Открыть Keenetic")
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_local_retry_requires_fresh_binding_and_preserves_profile_on_denial(self):
+        self.create()
+        self.online()
+        before = self.peer.rci.password
+        page = self.client.get(self.access, secure=True)
+        data = dict(access="local", binding=page.context["local_binding"], wg_address="http-192.168.1.1")
+        with patch("panel.wg_transport.device_socket") as dial:
+            self.client.post(self.access, data, secure=True)
+            data["wg_http"] = "on"
+            self.client.post(self.access, {**data, "binding": "wrong"}, secure=True)
+            self.client.post(self.access, {**data, "wg_address": "http-127.0.0.1"}, secure=True)
+            dial.assert_not_called()
+
+        def denied(handler):
+            handler.send_response(403)
+            handler.send_header("X-Detail", "0x1210")
+            handler.end_headers()
+
+        with tls_router(plain=True) as server, patch.object(Keenetic, "do_GET", denied):
+            page = self.client.post(self.access, data, secure=True)
+            self.assertContains(page, "403/0x1210")
+            self.assertEqual(server.destinations, [("192.168.1.1", 80)])
+            c = Connection.objects.get()
+            self.assertEqual((c.endpoint, c.wg_tls_pin, c.password), (auto_endpoint(self.peer), "pending", before))
+            self.assertFalse(c.wg_peer.firewall_http)
+        with tls_router(plain=True) as server:
+            response = self.client.post(self.access, data, secure=True)
+            self.assertEqual(response.status_code, 302)
+            c = Connection.objects.get()
+            self.assertEqual((c.endpoint, c.status, c.password), ("http://192.168.1.1:80", "online", before))
+            self.assertTrue(c.wg_peer.firewall_http)
+            self.assertEqual(set(server.destinations), {("192.168.1.1", 80)})
+            server.destinations.clear()
+            self.client.post(self.access, data, secure=True)
+            self.assertFalse(server.destinations)
+
     def test_strict_sni_paired_via_local_browser_after_config_import(self):
         post = self.setup_pair()
         result = self.client.post(self.access, post, **self.options)

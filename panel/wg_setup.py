@@ -9,7 +9,7 @@ from django.views.decorators.debug import sensitive_variables
 from .client_summary import https_origin
 from .models import Connection
 from .secrets import encrypt_secret
-from .wg_transport import SNI_REQUIRED, auto_endpoint
+from .wg_transport import SNI_MESSAGES, auto_endpoint, lan_address
 from .wireguard import HubError
 
 
@@ -30,12 +30,56 @@ def auto_profile(peer, credentials, pin="pending"):
                 endpoint=auto_endpoint(peer), wg_tls_pin=pin, **credentials)
 
 
+class LocalAccess(forms.Form):
+    """Offer server-defined destinations only. A posted value is never a URL to dial."""
+    wg_address = forms.ChoiceField(label="Адрес управления", required=False)
+    wg_http = forms.BooleanField(label="Разрешаю HTTP для RCI только внутри WireGuard", required=False)
+
+    def __init__(self, *args, peer=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lan = lan_address(peer.ip if peer else None)
+        vpn = peer.ip if peer else "IP WireGuard"
+        choices = [("", f"HTTPS · {vpn} (авто)")]
+        if self.lan:
+            choices.append((f"tls-{self.lan}", f"HTTPS · LAN {self.lan}"))
+        choices.append(("http-vpn", f"HTTP · {vpn}"))
+        if self.lan:
+            choices.append((f"http-{self.lan}", f"HTTP · LAN {self.lan}"))
+        self.fields["wg_address"].choices = choices
+
+    def clean(self):
+        data = super().clean()
+        if data.get("wg_address", "").startswith("http-") and not data.get("wg_http"):
+            self.add_error("wg_http", "Подтвердите HTTP внутри туннеля или выберите HTTPS.")
+        return data
+
+    def target(self, peer):
+        choice = self.cleaned_data["wg_address"]
+        lan = self.lan if choice not in ("", "http-vpn") else ""
+        if lan and lan != lan_address(peer.ip):
+            raise HubError("Адрес LAN изменился. Обновите страницу.")
+        if choice.startswith("http-"):
+            return f"http://{lan or peer.ip}:80", ""
+        return auto_endpoint(peer, lan), "pending"
+
+
+def local_binding(peer, current):
+    if (not current or peer.deleting or peer.tunnel[0] != "online"
+            or current.router_id != peer.router_id or current.wg_peer_id != peer.pk
+            or current.auth_method != "digest" or not current.password.startswith("fernet$")
+            or current.wg_tls_pin not in ("pending", "")):
+        return ""
+    state = (peer.pk, peer.ip, peer.public, current.pk, current.endpoint, current.wg_tls_pin,
+             current.username, current.password, current.checked_at)
+    return salted_hmac("wg-local", repr(state), algorithm="sha256").hexdigest()
+
+
 def pairing(peer, current):
     """Offer the local helper only after this specific tunnel rejected bare TLS."""
     if (not current or not peer or peer.deleting or peer.tunnel[0] != "online"
             or current.router_id != peer.router_id or current.wg_peer_id != peer.pk
             or current.endpoint != auto_endpoint(peer) or current.wg_tls_pin != "pending"
-            or current.status != "offline" or current.diagnostic_message != SNI_REQUIRED
+            or current.status != "offline" or current.diagnostic_message not in SNI_MESSAGES
             or not current.password.startswith("fernet$")):
         return None
     # Bind the form to one checked profile. Do not expose keys or credentials.
@@ -64,7 +108,7 @@ def source_options(connections, peer):
 
 
 @sensitive_variables()
-def configure(peer, source_value, allow_rules, *, creating=False, login=None):
+def configure(peer, source_value, allow_rules, *, creating=False, login=None, local=None):
     """Called under a transaction. No outbound traffic or application login grants."""
     if peer.deleting:
         raise HubError("Клиент уже удаляется.")
@@ -73,7 +117,12 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None):
     if login:
         if source_value:
             raise HubError("Выберите один способ входа в Keenetic.")
-        Connection.objects.create(**auto_profile(peer, login.credentials()))
+        profile = auto_profile(peer, login.credentials())
+        if local:
+            profile["endpoint"], profile["wg_tls_pin"] = local.target(peer)
+            peer.firewall_http = profile["endpoint"].startswith("http://")
+            peer.save(update_fields=["firewall_http"])
+        Connection.objects.create(**profile)
     elif source_value:
         options = source_options(peer.router.connections.all(), None if creating else peer)
         source = next((c for c, option in options if constant_time_compare(option["value"], source_value)), None)
@@ -95,9 +144,9 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None):
         peer.save(update_fields=["firewall_enabled", "firewall_checked_at", "firewall_message"])
 
 
-def creation_options(post, *, new_client=False, login=None):
+def creation_options(post, *, new_client=False, login=None, local=None):
     source = "" if new_client else post.get("rci_source", "")
     consent = post.get("allow_rules") == "yes"
     if not source and not consent and not login:
         return {}
-    return {"setup": lambda peer: configure(peer, source, consent, creating=True, login=login)}
+    return {"setup": lambda peer: configure(peer, source, consent, creating=True, login=login, local=local)}

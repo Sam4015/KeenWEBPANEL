@@ -1,0 +1,9 @@
+<div data-ip-choices>
+  {{ choices.wg_address.as_field_group }}
+  <small>HTTPS по IP WireGuard проверяется автоматически. {% if choices.lan %}Выбирайте LAN, только если это адрес самого роутера и он разрешает вход из туннеля.{% endif %}</small>
+  <div data-http-consent>
+    <label class="app-toggle">{{ choices.wg_http }}<span>{{ choices.wg_http.label }}</span></label>
+    {{ choices.wg_http.errors }}
+    <small>До VPS используется HTTPS. Дальше трафик шифрует WireGuard. Не открывайте HTTP в интернете.</small>
+  </div>
+</div>

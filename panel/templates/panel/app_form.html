@@ -37,11 +37,11 @@
       {% if form.can_login %}
       <label class="app-toggle">{{ form.auto }}<span>Входить автоматически<small>Использовать сохранённый логин и пароль от роутера.</small></span></label>
       {% else %}
-      <p class="app-intro">Войдите на странице Keenetic. Для автовхода нужен доступ по HTTPS с паролем роутера.</p>
+      <p class="app-intro">Войдите на странице Keenetic. Для автовхода нужен подтверждённый вход по паролю через WireGuard.</p>
       {% endif %}
       <details class="app-extra"{% if link or form.errors %} open{% endif %}><summary>Параметры подключения</summary>
         {{ form.name.as_field_group }}
-        <p>{{ form.endpoint.scheme|upper }} · {{ peer.ip }} · порт {{ form.endpoint.port }}</p>
+        <p>{{ form.endpoint.scheme|upper }} · {{ form.lan|default:peer.ip }} · порт {{ form.endpoint.port }}</p>
         <a href="{% url 'wg_access' peer.router_id %}">Настроить управление роутером</a>
       </details>
     {% else %}

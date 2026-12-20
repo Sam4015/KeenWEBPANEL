@@ -25,8 +25,9 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
 from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
-from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_REQUIRED, app_target, initial_tls, read_peer_pin, router_autologin,
-                           router_endpoint, tls_diagnostic, valid_pin)
+from .wg_transport import (DEVICE_NAME, ROUTER_MODES, SNI_MESSAGES, SNI_REQUIRED, app_target, auto_endpoint,
+                           initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
+                           tls_diagnostic, valid_pin)
 from .wireguard import HubError, client_config, network, slot, synchronize
 
 
@@ -145,9 +146,10 @@ def action(request, pk, operation):
             return redirect("router", pk=pk)
         if operation == "create":
             login = wg_setup.RouterLogin(request.POST) if request.POST.get("wg_password") else None
-            if login and not login.is_valid():
-                raise HubError("Проверьте логин и пароль Keenetic.")
-            synchronize(router, operation, **wg_setup.creation_options(request.POST, login=login))
+            local = wg_setup.LocalAccess(request.POST) if login else None
+            if login and (not login.is_valid() or not local.is_valid()):
+                raise HubError("Проверьте логин, пароль и разрешение на использование HTTP.")
+            synchronize(router, operation, **wg_setup.creation_options(request.POST, login=login, local=local))
             messages.success(request, "WireGuard создан. Скачайте конфигурацию и импортируйте её на роутер.")
             return redirect(reverse("router", args=[pk]) + "?setup=wg#channels")
         elif operation in {"download", "refresh"}:
@@ -212,16 +214,23 @@ def suggested_hostname(peer):
 @sensitive_variables()
 @serialized
 def access(request, pk):
-    """Automatic HTTPS for existing clients. Never replace a working profile on a failed switch."""
+    """Verify a selected address before switching an existing management profile."""
     from .management.commands.check_status import WG_LOGIN_REFUSED, read_status
 
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     current = getattr(peer, "rci", None)
-    if current and not current.wg_tls_pin and current.endpoint.startswith("https://"):
+    action = request.POST.get("access")
+    local = action == "local"
+    configured_name = current and not current.wg_tls_pin and current.endpoint.startswith("https://")
+    if configured_name and not local:
         return redirect("wg_rci", pk=pk)
     saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
     pinned = bool(current and valid_pin(current.wg_tls_pin))
-    action = request.POST.get("access")
+    binding = wg_setup.local_binding(peer, current)
+    if local and (not binding or not request.is_secure() or not secrets.compare_digest(
+            request.POST.get("binding", "").encode(), binding.encode())):
+        messages.error(request, "Подключение изменилось или туннель недоступен. Обновите карточку.")
+        return redirect("router", pk=pk)
     if action == "pair":
         pairing = wg_setup.pairing(peer, current)
         if (not pairing or not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST
@@ -235,28 +244,32 @@ def access(request, pk):
     context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,
                "pin": current.wg_tls_pin if pinned else ""}
 
+    context["configured_name"] = configured_name
+    if binding:
+        context["local_binding"] = binding
+        context["local_open"] = local or (not saved and current.status == "offline")
+        context["local_form"] = wg_setup.LocalAccess(request.POST if local else None, peer=peer)
     can_name = saved or (current and current.wg_tls_pin == "pending" and current.password.startswith("fernet$"))
     if can_name:
         context["domain_form"] = CertificateNameForm(
             request.POST if named else None, initial={"hostname": suggested_hostname(peer)})
-        context["need_domain"] = named or current.diagnostic_message == SNI_REQUIRED
+        context["need_domain"] = named or current.diagnostic_message in SNI_MESSAGES
         context["replace_login"] = action == "domain_login"
-        if settings.WG_LAN_SLOTS and context["need_domain"]:
-            try:
-                slot(peer.ip)  # Only offer the configured, validated private LAN address.
-            except HubError:
-                pass
-            else:
-                context["local_router"] = settings.WG_LAN_IP
+        if context["need_domain"]:
+            context["local_router"] = lan_address(peer.ip)
 
     def show():
         return render(request, "panel/access.html", context)
 
     if request.method != "POST":
         return show()
+    verify = False
     if action in ("inspect", "replace") and pinned:
         try:
-            candidate = read_peer_pin(peer)
+            lan = router_lan(peer, urlsplit(current.endpoint))
+            if current.endpoint != auto_endpoint(peer, lan):
+                raise OSError("Invalid pinned address")
+            candidate = read_peer_pin(peer, lan)
         except (OSError, ValueError) as error:
             messages.error(request, tls_diagnostic(error))
             return show()
@@ -276,27 +289,41 @@ def access(request, pk):
             current.diagnostic_message = ""
             current.save(update_fields=["wg_tls_pin", "checked_at", "status", "diagnostic_message"])
     else:
+        if local and not context["local_form"].is_valid():
+            return show()
         if named and (not can_name or not context["domain_form"].is_valid()):
             return show()
         if action == "domain_login":
             if not form.is_valid():
                 return show()
             credentials = form.credentials()
-        elif named or (action == "reuse" and saved):
+        elif named or local or (action == "reuse" and saved):
             credentials = {field: getattr(current, field) for field in ("username", "password", "auth_method")}
         elif action == "password" and form.is_valid():
             credentials = form.credentials()
         else:
             return show()
         profile = wg_setup.auto_profile(peer, credentials)
-        if saved or named:
-            # Always dial the registered VPN IP. A name selects the ordinary
+        verify = saved or named or local
+        if verify:
+            # Always dial the selected peer through its own WireGuard interface. A name selects the ordinary
             # CA-verified HTTPS transport, never an exception to certificate checks.
             if named:
                 host = context["domain_form"].cleaned_data["hostname"].lower()
                 profile.update(endpoint=f"https://{host}:443", wg_tls_pin="")
             try:
-                if not named:
+                if local:
+                    endpoint, pin = context["local_form"].target(peer)
+                    if pin:
+                        lan = router_lan(peer, urlsplit(endpoint))
+                        if lan:
+                            pin = read_peer_pin(peer, lan)
+                        else:
+                            endpoint, pin = initial_tls(peer)
+                    profile.update(endpoint=endpoint, wg_tls_pin=pin)
+                    # Consent applies to this test in memory. Persist it only on success.
+                    peer.firewall_http = endpoint.startswith("http://")
+                elif not named:
                     profile["endpoint"], profile["wg_tls_pin"] = initial_tls(peer)
                 test = Connection(**profile)
                 fields = read_status(test, timeout=3)
@@ -309,37 +336,45 @@ def access(request, pk):
             if not ok:
                 if named and detail == WG_LOGIN_REFUSED:
                     context["replace_login"] = True
+                if local and "403/0x1210" in detail and profile["endpoint"].startswith("http://"):
+                    detail = "Роутер запретил HTTP через WireGuard (403/0x1210). Используйте HTTPS."
                 if detail == SNI_REQUIRED:
                     context["need_domain"] = True
+                    context["local_router"] = lan_address(peer.ip)
+                    if local and profile["endpoint"].startswith("https://"):
+                        context["local_open"] = False
                 messages.error(request, f"{detail} Старые настройки сохранены.")
                 return show()
         with transaction.atomic():
             if current and not Connection.objects.select_for_update().filter(
                     pk=current.pk, wg_peer=peer, endpoint=current.endpoint,
-                    wg_tls_pin=current.wg_tls_pin, password=current.password).exists():
+                    wg_tls_pin=current.wg_tls_pin, password=current.password,
+                    username=current.username, auth_method=current.auth_method, wg_peer__public=peer.public).exists():
                 messages.error(request, "Настройки уже изменились. Обновите карточку.")
                 return redirect("router", pk=pk)
-            if saved or named:
+            if verify:
+                endpoint = urlsplit(profile["endpoint"])
+                address = dict(lan_ip=router_lan(peer, endpoint), scheme=endpoint.scheme, port=endpoint.port)
                 shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
                 if shortcuts.exists():
-                    if shortcuts.count() != 1 or peer.apps.exclude(login_mode__in=ROUTER_MODES).filter(
-                            lan_ip="", scheme="https", port=443).exists():
-                        messages.error(request, "Порт 443 занят другим приложением. Проверьте приложения в карточке. Настройки не изменены.")
+                    if shortcuts.count() != 1 or peer.apps.exclude(login_mode__in=ROUTER_MODES).filter(**address).exists():
+                        messages.error(request, f"Порт {endpoint.port} занят другим приложением. Проверьте приложения в карточке. Настройки не изменены.")
                         return show()
-                    shortcuts.update(scheme="https", port=443)
+                    shortcuts.update(**address)
             elif current and current.wg_tls_pin:
                 # A password change must never reset a concurrently enrolled certificate.
                 profile.pop("wg_tls_pin")
+                profile["endpoint"] = current.endpoint
             revoke_shortcuts(peer)
-            peer.firewall_http = False
+            peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
             profile.update(status="unknown", checked_at=None, diagnostic_message="")
-            if saved or named:
+            if verify:
                 profile.update(fields)
             Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
-    if saved or named:
+    if verify:
         apps_changed(request, peer)
-        messages.success(request, "Вход по HTTPS через WireGuard подтверждён. Настройки сохранены.")
+        messages.success(request, f"Вход по {endpoint.scheme.upper()} через WireGuard подтверждён. Настройки сохранены.")
     else:
         pending(peer)
         messages.success(request, "Доступ сохранён. Первая проверка пройдёт после подключения WireGuard.")
@@ -415,7 +450,10 @@ def rci(request, pk):
         pending(peer)
         messages.success(request, "Настройки RCI сохранены. Для проверки связи нажмите «Проверить сейчас».")
         return redirect("router", pk=pk)
+    current = getattr(peer, "rci", None)
+    binding = wg_setup.local_binding(peer, current)
     return render(request, "panel/form.html", {
+        "local_binding": binding, "local_form": wg_setup.LocalAccess(peer=peer) if binding else None,
         "title": f"RCI через WireGuard · {peer.ip}", "form": form,
         "router": peer.router, "peer": peer, "removable_connection": getattr(peer, "rci", None),
     })
@@ -432,6 +470,7 @@ class RouterShortcutForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         app = self.instance
         self.endpoint = router_endpoint(app.peer)
+        self.lan = router_lan(app.peer, self.endpoint) if self.endpoint else ""
         self.can_login = router_autologin(app.peer)
         self.initial["auto"] = app.login_mode == LocalApp.LoginMode.ROUTER_AUTO
         if not app.pk:
@@ -442,9 +481,9 @@ class RouterShortcutForm(forms.ModelForm):
         if not self.endpoint:
             raise forms.ValidationError("Сначала настройте управление роутером через WireGuard.")
         if data.get("auto") and not self.can_login:
-            raise forms.ValidationError("Для автовхода нужен HTTPS и вход в RCI по паролю.")
+            raise forms.ValidationError("Для автовхода нужен подтверждённый доступ RCI с паролем через WireGuard.")
         app = self.instance
-        app.scheme, app.port, app.lan_ip = self.endpoint.scheme, self.endpoint.port, ""
+        app.scheme, app.port, app.lan_ip = self.endpoint.scheme, self.endpoint.port, self.lan
         app.login_mode = LocalApp.LoginMode.ROUTER_AUTO if data.get("auto") else LocalApp.LoginMode.ROUTER
         app.encrypted_credentials = ""
         return data
@@ -617,7 +656,11 @@ def app_edit(request, pk, app_pk=None):
 def app_statuses(request, pk=None):
     apps = LocalApp.objects.filter(peer__router__owner=request.user)
     if pk is not None:
-        router = get_object_or_404(Router.objects.select_related("wg"), owner=request.user, pk=pk)
+        router = Router.objects.select_related("wg").filter(owner=request.user, pk=pk).first()
+        if not router:
+            return JsonResponse({"missing": True}, status=404)
+        if hasattr(router, "wg") and router.wg.deleting:
+            return JsonResponse({"deleting": True, "apps": []})
         apps = apps.filter(peer__router=router)
     fields = ("id", "status", "checked_at", "check_message", "check_started_at")
     result = {"apps": [status_data(app) for app in apps.only(*fields)]}
@@ -646,12 +689,14 @@ def app_action(request, pk, app_pk, operation):
 def quick_router(peer):
     """Offer the existing, verified management target without a setup form."""
     endpoint = router_endpoint(peer)
-    if (not endpoint or endpoint.scheme != "https" or peer.rci.status != Connection.Status.ONLINE
+    if (not endpoint or (endpoint.scheme == "http" and not peer.firewall_http)
+            or peer.rci.status != Connection.Status.ONLINE
             or not peer.enabled or not peer.registered or peer.deleting or not proxy_enabled()):
         return None
-    if peer.apps.filter(lan_ip="", scheme=endpoint.scheme, port=endpoint.port).exists():
+    lan = router_lan(peer, endpoint)
+    if peer.apps.filter(lan_ip=lan, scheme=endpoint.scheme, port=endpoint.port).exists():
         return None
-    return LocalApp(peer=peer, name="Keenetic", scheme=endpoint.scheme, port=endpoint.port,
+    return LocalApp(peer=peer, name="Keenetic", lan_ip=lan, scheme=endpoint.scheme, port=endpoint.port,
                     login_mode=LocalApp.LoginMode.ROUTER)
 
 

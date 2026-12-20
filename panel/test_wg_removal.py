@@ -233,6 +233,26 @@ class ProfileRemovalTests(TestCase):
         expire_leases()
         self.assertFalse(RemovalNotice.objects.exists())
 
+    def test_old_card_poll_and_owner_only_dismissal(self):
+        poll = self.path + "wg/apps/status/"
+        self.submit()
+        self.assertTrue(self.client.get(poll, secure=True).json()["deleting"])
+        sync_firewalls()
+        result = self.client.get(poll, secure=True)
+        self.assertEqual(result.status_code, 404)
+        self.assertTrue(result.json()["missing"])
+        notice = RemovalNotice.objects.get()
+        url = f"/clients/notices/{notice.pk}/dismiss/"
+        self.assertContains(self.client.get("/clients/", secure=True), url)
+        self.assertEqual(self.client.get(url, secure=True).status_code, 405)
+        self.client.force_login(User.objects.create_user(username="other"))
+        self.client.post(url, secure=True)
+        self.assertTrue(RemovalNotice.objects.exists())
+        self.client.force_login(self.owner)
+        self.client.post(url, secure=True)
+        self.assertFalse(RemovalNotice.objects.exists())
+        self.assertTrue(WireGuardLease.objects.exists())
+
     def test_false_success_readback_rejected(self):
         self.failure = "ignored"
         self.submit()

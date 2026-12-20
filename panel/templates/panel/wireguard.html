@@ -7,6 +7,9 @@
       <div><small>RCI{% if peer.rci %} · {% if peer.rci.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %}{% endif %} · <span data-live="rci_checked">{{ live.fields.rci_checked }}</span></small>
         <strong data-live="rci">{{ live.fields.rci }}</strong></div>
     </div>
+    {% if wg_connection %}
+      <small>RCI через WireGuard · {{ rci_destination }}. Для входа через туннель браузер использует поддомен панели.</small>
+    {% endif %}
     {% if not peer.handshake %}<p class="muted" data-before-join>{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>{% endif %}
     <div class="wg-actions">
       {% if peer.handshake or routes or not peer.enabled %}{% include "panel/download.html" %}{% endif %}

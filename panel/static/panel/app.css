@@ -362,3 +362,11 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 [data-live-tunnel] span { white-space:normal }
 .channel>summary:has([data-live-tunnel]) .grow small { white-space:normal }
 [data-live="rules"] { font-size:13px }
+
+.local-access { margin:12px 0 }
+.local-access summary { color:var(--blue); cursor:pointer }
+.local-access [data-ip-choices] { display:grid; gap:9px; margin:12px 0; grid-template-columns:minmax(0,1fr) }
+.local-access [data-ip-choices] select { width:100%; min-width:0 }
+.removal-receipt { position:relative; padding-right:52px }
+.removal-receipt form { position:absolute; top:5px; right:5px }
+.removal-receipt p { margin-top:5px }

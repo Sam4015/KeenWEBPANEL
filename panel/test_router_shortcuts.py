@@ -124,6 +124,63 @@ class ShortcutTests(TransactionTestCase):
         app.refresh_from_db()
         self.assertEqual(app.port, 8443)
 
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_local_web_login_and_probe_only_via_selected_tunnel(self):
+        self.peer.firewall_http = True
+        self.peer.save()
+        self.rci.endpoint, self.rci.status = "http://192.168.1.1:80", "online"
+        self.rci.save()
+        app = self.add_shortcut(auto="on")
+        self.assertEqual(app.lan_ip, "192.168.1.1")
+        self.assertEqual(app_target(app), self.rci.endpoint)
+        html = self.open(app).content.decode()
+        host = re.search('action="https://([^/]+)', html)[1]
+        ticket = re.search('name="ticket" value="([^"]+)"', html)[1]
+        self.assertTrue(host.endswith("." + CONFIG["WG_PROXY_DOMAIN"]))
+        with tls_router(plain=True) as router:
+            async_to_sync(self.browser)(app, host, ticket)
+            self.assertEqual(set(router.destinations), {("192.168.1.1", 80)})
+            self.assertEqual(set(router.slots), {self.peer.ip})
+        with override_settings(WG_LAN_IP="192.168.2.1"):
+            self.assertEqual(self.open(app).status_code, 400)
+
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_existing_named_profile_to_lan_after_confirmed_tls_only(self):
+        self.peer.handshake = self.peer.checked_at = timezone.now()
+        self.peer.save()
+        app = self.add_shortcut(auto="on")
+        self.open(app)
+        page = self.client.get(self.base + "rci/", secure=True)
+        data = {"binding": page.context["local_binding"], "access": "local", "wg_address": "tls-192.168.1.1"}
+        self.assertTrue(data["binding"])
+        with tls_router(require_sni=True) as server:
+            self.client.post(self.base + "access/", data, secure=True)
+            self.assertEqual(server.destinations, [("192.168.1.1", 443)])
+            self.assertFalse(server.requests)
+            self.rci.refresh_from_db()
+            self.assertEqual(self.rci.endpoint, f"https://{HOST}:443")
+            self.assertTrue(ProxyGrant.objects.exists())
+        with tls_router() as server:
+            with patch("panel.wg_views.enqueue"):
+                response = self.client.post(self.base + "access/", data, secure=True)
+            self.assertEqual(response.status_code, 302)
+            self.assertFalse(ProxyGrant.objects.exists())
+            app.refresh_from_db()
+            self.assertEqual(app.login_mode, "router")
+            self.assertEqual(app_target(app), "https://192.168.1.1:443")
+            self.assertEqual(set(server.slots), {self.peer.ip})
+            self.assertEqual(set(server.destinations), {("192.168.1.1", 443)})
+            self.assertEqual(set(server.names), {None})
+            self.client.post(self.base + f"apps/{app.pk}/", dict(name="K", auto="on"), secure=True)
+            app.refresh_from_db()
+            app_target(app)
+            html = self.open(app).content.decode()
+            host = re.search('action="https://([^/]+)', html)[1]
+            ticket = re.search('name="ticket" value="([^"]+)"', html)[1]
+            async_to_sync(self.browser)(app, host, ticket)
+            self.assertEqual(set(server.destinations), {("192.168.1.1", 443)})
+            self.assertEqual(set(server.slots), {self.peer.ip})
+
     def test_https_login_and_probe_without_dns(self):
         app = self.add_shortcut(auto="on")
         html = self.open(app).content.decode()

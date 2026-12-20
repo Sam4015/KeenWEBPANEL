@@ -2,7 +2,7 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block crumb %}Карточка клиента{% endblock %}
 {% block content %}
-<div class="client-page"{% if peer %} {% if wg_connection and wg_connection.status != "online" %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}"{% endif %}>
+<div class="client-page" data-router-card {% if wg_connection and wg_connection.status != "online" %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}">
   <div class="between back-row">
     <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
     <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название клиента"><svg><use href="#i-edit"/></svg></button>
@@ -61,7 +61,7 @@
             <input type="hidden" name="binding" value="{{ pairing.binding }}">
             <input type="hidden" name="hostname">
           </form>
-          <small role="status" data-pair-status>Роутер запросил имя сертификата. Нажмите «Проверить настройки доступа» и вставьте HTTPS-ссылку на роутер или ответ show acme.</small>
+          <small role="status" data-pair-status>Роутер запросил имя сертификата. В настройках доступа можно проверить локальный IP или указать имя сертификата.</small>
         {% else %}
           <a class="secondary wide" href="?setup=wg" data-wg-assist hidden>Подключить с помощником браузера</a>
         {% endif %}
