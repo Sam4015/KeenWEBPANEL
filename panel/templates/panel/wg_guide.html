@@ -7,7 +7,7 @@
     <small>Проверьте порты управления и разрешения на интерфейсе WireGuard.</small>
   {% else %}
     <strong>{% if guide.sni %}Для HTTPS нужно имя сертификата{% else %}HTTPS по IP туннеля недоступен{% endif %}</strong>
-    <small>Можно проверить HTTP по адресу {{ peer.ip }}. Трафик останется в зашифрованном туннеле. При успешном входе панель запомнит этот способ.</small>
+    <small>Можно проверить HTTP по адресу {{ peer.ip }}. Трафик останется в зашифрованном туннеле. После входа панель попробует получить имя сертификата и перейти на HTTPS.</small>
     <form method="post" action="{% url 'wg_access' router.pk %}">{% csrf_token %}
       <input type="hidden" name="binding" value="{{ guide.binding }}">
       <input type="hidden" name="access" value="local">
@@ -22,7 +22,7 @@
     </form>
   {% endif %}
   {% if guide.lan %}
-    <details{% if guide.tried_http or guide.denied %} open{% endif %}>
+    <details>
       <summary>Проверить локальный адрес {{ guide.lan }}</summary>
       <small>Подтвердите, что {{ guide.lan }} — адрес этого роутера. Панель проверит HTTPS через его туннель{% if guide.tried_http %}, затем при необходимости HTTP{% endif %}.</small>
       <form method="post" action="{% url 'wg_access' router.pk %}">{% csrf_token %}

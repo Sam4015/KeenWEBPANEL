@@ -503,12 +503,27 @@ def update_system_diagnostics(connection, data, checked_at):
     connection.save(update_fields=system_fields(connection, data, checked_at))
 
 
-def read_status(connection, *, timeout=15):
+def read_status(connection, *, timeout=15, upgrade=False):
     """Read diagnostics with the same login, also for an unsaved access profile."""
     now = timezone.now()
     session = {}
     connection.diagnostic_message = ""
+    enrolling = connection.wg_tls_pin == "pending"
     online, version = probe_connection(connection, session=session)
+    # An explicitly selected HTTP address gets its first check as requested.
+    # Automatic enrollment can use the authenticated session straight away.
+    if (online and upgrade and connection.wg_peer_id and connection.endpoint.startswith("http://")
+            and (enrolling or connection.checked_at or not connection.pk)):
+        from panel.wg_upgrade import promote, verified_https
+        result = verified_https(connection, session, just_tried_tls=enrolling or not connection.pk)
+        if result:
+            candidate, secure = result
+            # The access form validates an unsaved profile and commits it itself.
+            if not connection.pk or promote(connection, candidate):
+                connection.endpoint, connection.wg_tls_pin = candidate.endpoint, candidate.wg_tls_pin
+                connection.wg_auto_http, connection.wg_auto_lan = False, None
+                connection.wg_peer.firewall_http = False
+                session = secure
     connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
     if connection.wg_tls_pin == "pending" and connection.wg_peer_id and not connection.wg_peer.handshake:
         connection.status = Connection.Status.UNKNOWN
@@ -562,7 +577,7 @@ def read_status(connection, *, timeout=15):
 
 def refresh_connection(connection):
     was_online = connection.status == Connection.Status.ONLINE
-    fields = read_status(connection)
+    fields = read_status(connection, upgrade=True)
     if connection.wg_peer_id:
         # Never overwrite a concurrent change of credentials, endpoint or peer.
         if connection.wg_tls_pin == "pending" and connection.status == "unknown":

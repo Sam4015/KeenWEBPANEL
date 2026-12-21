@@ -257,9 +257,10 @@ def access(request, pk):
                "pin": current.wg_tls_pin if pinned else ""}
 
     context["configured_name"] = configured_name
+    context["auto_http"] = saved and urlsplit(current.endpoint).port == 80
     if binding:
         context["local_binding"] = binding
-        context["local_open"] = local or (not saved and current.status == "offline")
+        context["local_open"] = local
         context["local_form"] = wg_setup.LocalAccess(request.POST if local else None, peer=peer)
     can_name = saved or (current and current.wg_tls_pin == "pending" and current.password.startswith("fernet$"))
     if can_name:
@@ -341,7 +342,9 @@ def access(request, pk):
                 elif not named:
                     profile["endpoint"], profile["wg_tls_pin"] = initial_tls(peer)
                 test = Connection(**profile)
-                fields = read_status(test, timeout=3)
+                automatic = local and not context["local_form"].cleaned_data["wg_address"]
+                fields = read_status(test, timeout=3, upgrade=automatic)
+                profile.update(endpoint=test.endpoint, wg_tls_pin=test.wg_tls_pin)
                 ok = test.status == Connection.Status.ONLINE
                 detail = test.diagnostic_message or "Проверьте доступ к HTTPS и данные входа."
             except HTTPUnavailable as error:
@@ -398,7 +401,7 @@ def access(request, pk):
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
             profile.update(status="unknown", checked_at=None, diagnostic_message="",
-                           wg_auto_lan=None, wg_auto_http=False)
+                           wg_auto_lan=None, wg_auto_http=not current and request.POST.get("wg_http") == "on")
             if action in ("password", "domain_login"):
                 profile["wg_quick_login"] = False
             if verify:

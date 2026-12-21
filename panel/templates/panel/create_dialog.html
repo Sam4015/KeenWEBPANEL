@@ -10,7 +10,7 @@
     {{ form.non_field_errors }}
     {% if wg_available %}
       <input hidden type="radio" name="via" value="wg"{% if not form.errors %} checked{% endif %}>
-      <small data-vpn-label>WireGuard · домен не нужен для туннеля</small>
+      <small data-vpn-label>WireGuard · без ввода домена</small>
     {% endif %}
     <input hidden type="radio" name="via" value="https"{% if not wg_available or form.errors %} checked{% endif %}>
     <label for="{{ form.name.id_for_label }}">Имя клиента</label>

@@ -142,6 +142,7 @@ document.querySelectorAll("[data-wg-intro]").forEach(intro => {
     intro.querySelector("[data-login-summary]").hidden = tunnel;
     summary.textContent = http.checked ? automatic : "Для входа используем только HTTPS через WireGuard.";
     intro.querySelector("[data-login-notice]").hidden = tunnel;
+    intro.querySelector("[data-login-only]").hidden = mode.value !== "login";
     intro.querySelector("[data-rule-notice]").hidden = mode.value !== "managed";
     intro.querySelector("[data-tunnel-only]").hidden = !tunnel;
     intro.querySelector("[data-login-name]").textContent = login.value || "не указан";
