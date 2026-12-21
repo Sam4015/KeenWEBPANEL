@@ -345,6 +345,23 @@ class Connection(models.Model):
         super().save(*args, **kwargs)
 
 
+class TrafficWatch(models.Model):
+    """Multiple tabs share one short-lived request for high-resolution samples."""
+    connection = models.OneToOneField(Connection, on_delete=models.CASCADE, primary_key=True)
+    until = models.BigIntegerField(default=0, db_index=True)
+
+
+class TrafficFrame(models.Model):
+    """One read of the router, including only per-interface byte counters."""
+    connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="traffic_frames")
+    stamp = models.BigIntegerField()
+    expires = models.BigIntegerField(db_index=True)
+    counters = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["connection", "stamp"], name="traffic_frame_time")]
+
+
 class PanelLink(models.Model):
     class Kind(models.TextChoices):
         ROUTER = "router", "Панель роутера"

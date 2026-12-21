@@ -229,6 +229,11 @@ find "$APP_DIR/staticfiles" -type f -exec chmod 0644 {} +
 
 start_panel_units
 systemctl is-active --quiet keenetic-panel.service
+if [[ "$(id -u "$SERVICE_USER")" != 0 ]]; then
+    bash "$APP_DIR/scripts/install-traffic.sh" "$APP_DIR" "$VENV_DIR" "$ENV_FILE" "$SERVICE_USER" "$SERVICE_GROUP"
+else
+    echo "Для сбора трафика переведите панель на отдельного непривилегированного пользователя."
+fi
 
 echo "KeenWEBPANEL обновлена."
 echo "Резервная копия: $BACKUP_DIR"

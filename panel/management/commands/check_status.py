@@ -440,6 +440,8 @@ def normalize_interfaces(data):
             "status_key": status_key,
             "uptime_seconds": uptime,
             "uptime_display": _interface_uptime(uptime),
+            "rci_id": str(item.get("id") or name)[:120],
+            "link_mbps": _number(item.get("speed")) if link != "down" else None,
         })
     return interfaces
 

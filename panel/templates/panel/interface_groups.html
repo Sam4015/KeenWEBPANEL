@@ -1,12 +1,21 @@
 {% for interface in interfaces %}
-<div class="diagnostic-interface" data-status="{{ interface.status_key }}" data-interface-type="{{ interface.type|default:'Другие' }}" data-interface-id="{{ interface.type|default:'Другие' }}::{{ interface.name }}" {% if interface.type|default:'Другие' in hidden_groups %}hidden{% endif %} tabindex="0">
+<div class="diagnostic-interface" data-status="{{ interface.status_key }}" data-interface-type="{{ interface.type|default:'Другие' }}" data-interface-id="{{ interface.type|default:'Другие' }}::{{ interface.name }}" {% if interface.type|default:'Другие' in hidden_groups %}hidden{% endif %}>
   <div class="diagnostic-interface-summary">
-    <span class="interface-drag-handle" data-interface-drag-handle aria-hidden="true" title="Перетащите для сортировки">⠿</span>
-    <span class="status-led {{ interface.status_key }}" role="img" aria-label="Состояние интерфейса: {{ interface.status }}"></span>
-    <span class="diagnostic-interface-name"><strong>{{ interface.description|default:interface.name }}</strong></span>
-    <span class="interface-type-label"><small>Тип</small><strong>{{ interface.type|default:'Другие' }}</strong></span>
-    {% if interface.uptime_display and interface.uptime_display != "Неизвестно" %}<span class="interface-uptime">{{ interface.uptime_display }}</span>{% else %}<span class="interface-uptime muted">—</span>{% endif %}
+    <button type="button" class="interface-drag-handle" data-interface-drag-handle aria-label="Переместить {{ interface.description|default:interface.name }} стрелками вверх и вниз" aria-keyshortcuts="ArrowUp ArrowDown">⠿</button>
+    <button type="button" class="traffic-row" aria-expanded="false" aria-controls="traffic-{{ c.pk }}-{{ forloop.counter }}">
+      <span class="diagnostic-interface-name">
+        <span class="status-led {{ interface.status_key }}" role="img" aria-label="Состояние интерфейса: {{ interface.status }}"></span>
+        <strong>{{ interface.description|default:interface.name }}</strong>
+        <small>{{ interface.type|default:'Другие' }}{% if interface.link_mbps %} · {{ interface.link_mbps }} Мбит/с{% endif %}</small>
+      </span>
+      <span class="spark" aria-hidden="true"></span>
+      <span class="traffic-rx"><span>↓ </span><b>—</b><span> Мбит/с</span></span>
+      <span class="traffic-tx"><span>↑ </span><b>—</b><span> Мбит/с</span></span>
+      <span class="interface-uptime">{% if interface.uptime_display and interface.uptime_display != "Неизвестно" %}{{ interface.uptime_display }}{% else %}—{% endif %}</span>
+      <svg aria-hidden="true"><use href="#i-right"/></svg>
+    </button>
   </div>
+  <div id="traffic-{{ c.pk }}-{{ forloop.counter }}" class="traffic-detail" hidden></div>
 </div>
 {% empty %}
 <p class="diagnostic-interfaces-empty">Интерфейсы не получены. Проверьте адрес роутера и разрешения RCI.</p>

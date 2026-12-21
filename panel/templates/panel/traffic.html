@@ -1,0 +1,27 @@
+<template data-traffic-template>
+  <div class="traffic-tools">
+    <div role="group" aria-label="Показатель">
+      <button type="button" data-chart="speed" aria-pressed="true">Скорость</button>
+      <button type="button" data-chart="bytes" aria-pressed="false">Трафик</button>
+    </div>
+    <div role="group" aria-label="Период">
+      <button type="button" data-period="300" aria-pressed="true">5 мин</button>
+      <button type="button" data-period="3600" aria-pressed="false">1 ч</button>
+      <button type="button" data-period="86400" aria-pressed="false">24 ч</button>
+      <button type="button" data-period="604800" aria-pressed="false">7 дн</button>
+      <button type="button" data-period="2592000" aria-pressed="false">30 дн</button>
+    </div>
+  </div>
+  <div class="traffic-legend"><span class="traffic-rx">↓ Приём</span><span class="traffic-tx">↑ Отдача</span><span data-scale></span>
+    <button type="button" data-pause aria-pressed="false">Пауза</button>
+  </div>
+  <div class="traffic-plot">
+    <canvas role="img" aria-label="Приём и отдача за выбранный период"></canvas>
+    <output hidden></output>
+  </div>
+  <div class="traffic-info" role="status"></div>
+  <div class="traffic-totals">
+    <span>Принято<b class="traffic-rx">—</b></span><span>Отправлено<b class="traffic-tx">—</b></span>
+    <span>Пик приёма<b>—</b></span><span>Пик отдачи<b>—</b></span>
+  </div>
+</template>

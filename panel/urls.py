@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from django import forms
 from django.conf import settings
-from . import wg_firewall, wg_health, wg_setup, wg_views, wireguard
+from . import traffic, wg_firewall, wg_health, wg_setup, wg_views, wireguard
 from .wg_transport import router_lan
 from .client_summary import client_summary, connection_state, https_origin, latest
 
@@ -826,6 +826,8 @@ urlpatterns = [
     path("routers/<int:pk>/connections/<int:connection_pk>/", connection_edit, name="connection_edit"),
     path("routers/<int:pk>/connections/<int:connection_pk>/delete/", connection_delete, name="connection_delete"),
     path("routers/<int:pk>/connections/<int:connection_pk>/check/", connection_check, name="connection_check"),
+    path("routers/<int:pk>/connections/<int:connection_pk>/interfaces/traffic/",
+         must_rotate(traffic.read), name="interface_traffic"),
     path("routers/<int:pk>/connections/<int:connection_pk>/interfaces/order/", interface_order, name="interface_order"),
     path("routers/<int:pk>/connections/<int:connection_pk>/interfaces/visibility/", interface_visibility, name="interface_visibility"),
     path("routers/<int:pk>/connections/<int:connection_pk>/firmware/check/", firmware_check, name="firmware_check"),

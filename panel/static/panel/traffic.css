@@ -1,0 +1,94 @@
+.router-interfaces {
+  container: interfaces / inline-size;
+  font-variant-numeric:tabular-nums;
+  --traffic-line:color-mix(in srgb,var(--surface) 44%,var(--line));
+  --traffic-columns:minmax(0,2fr) minmax(0,1.35fr) minmax(78px,.76fr) minmax(78px,.76fr) minmax(112px,1fr) 18px;
+}
+.traffic-status { color:var(--muted); font-size:12px; margin:9px 0 }
+.traffic-head,.traffic-row {
+  display:grid; grid-template-columns:var(--traffic-columns); align-items:center;
+  gap:clamp(8px,2cqw,26px); text-align:right; width:100%; padding:11px 9px 11px 0;
+}
+.traffic-head { color:var(--muted); font-size:12px; background:var(--bg); padding-left:32px; border-radius:10px 10px 0 0 }
+.traffic-head span:first-child { text-align:left }
+.traffic-head span:nth-child(2) { text-align:center }
+.router-interfaces .diagnostic-interface { margin:0 }
+.router-interfaces .diagnostic-interface-summary { gap:0; align-items:stretch; padding:0 }
+.router-interfaces .diagnostic-interface-summary:has([aria-expanded=true]) { background:var(--tint) }
+@media (hover:hover) { .diagnostic-interface-summary:hover { background:var(--bg) } }
+.router-interfaces .interface-drag-handle { width:32px; flex:none; text-align:center; font-weight:400 }
+.traffic-row { font-size:14px; font-weight:500; line-height:1.4 }
+.traffic-row svg { width:16px; height:16px; color:var(--muted); transform:rotate(90deg) }
+.traffic-row[aria-expanded=true] svg { transform:rotate(-90deg); color:var(--blue) }
+.traffic-row .diagnostic-interface-name { display:grid; grid-template-columns:8px 1fr; gap:1px 9px; text-align:left; align-items:center }
+.traffic-row strong { font-weight:600 }
+.traffic-row small { grid-column:2; margin:0 }
+.traffic-row .interface-uptime { font:inherit; font-weight:400; color:var(--muted); max-width:none }
+.traffic-rx { color:var(--blue) }
+.traffic-tx { color:var(--green) }
+.traffic-row b { font-weight:600 }
+.traffic-row :is(.traffic-rx,.traffic-tx) span { display:none }
+.spark { height:32px; display:block; position:relative }
+.spark:empty::after { content:"—"; color:var(--muted); display:grid; height:100%; place-items:center }
+.spark canvas,.traffic-plot canvas { display:block; height:100%; width:100% }
+.traffic-detail { padding:15px clamp(10px,2cqw,24px); background:color-mix(in srgb,var(--tint) 48%,var(--surface)); border-top:1px solid var(--line) }
+.traffic-tools,.traffic-legend { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; justify-content:space-between }
+.traffic-tools [role=group] { display:flex; padding:3px; border:1px solid var(--line); background:var(--surface); border-radius:11px; max-width:100% }
+.traffic-tools button,.traffic-legend button { font-size:13px; font-weight:500; padding:7px clamp(8px,1.5cqw,17px); border-radius:8px }
+.traffic-tools [aria-pressed=true],.traffic-legend button { background:var(--soft); color:var(--blue); font-weight:600 }
+.traffic-tools button:hover { color:var(--blue) }
+.traffic-legend { justify-content:flex-start; font-size:12px; color:var(--muted); margin:12px 0 5px }
+.traffic-legend button { margin-left:auto; padding:5px 10px; font-size:12px }
+.traffic-legend [data-scale] { margin-left:6px }
+.traffic-plot { height:clamp(185px,24cqw,274px); position:relative; touch-action:pan-y }
+.traffic-plot canvas { cursor:crosshair }
+.traffic-plot output {
+  position:absolute; pointer-events:none; padding:7px 11px; top:5px; background:var(--surface);
+  color:var(--text); border:1px solid var(--edge); border-radius:10px; white-space:pre-line;
+  font-size:12px; line-height:1.6; box-shadow:0 3px 12px #112c4714;
+}
+.traffic-info { font-size:12px; color:var(--muted); margin:8px 0 }
+.traffic-info:empty { display:none }
+.traffic-totals { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; padding-top:12px; margin-top:10px; border-top:1px solid var(--line); color:var(--muted); font-size:12px }
+.traffic-totals span+span { border-left:1px solid var(--line); padding-left:clamp(10px,2cqw,26px) }
+.traffic-totals b { display:block; font-size:clamp(14px,1.9cqw,17px); margin-top:3px; font-weight:600 }
+.traffic-totals b:not([class]) { color:var(--text) }
+@container interfaces (max-width:680px) {
+  .traffic-head,.traffic-row { grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) 76px 76px 16px; gap:8px }
+  .traffic-head span:nth-child(5),.traffic-row .interface-uptime { display:none }
+  .traffic-totals { grid-template-columns:1fr 1fr }
+  .traffic-totals span:nth-child(3) { border:0; padding:0 }
+}
+@container interfaces (max-width:545px) {
+  .traffic-head { display:none }
+  .traffic-row { grid-template-columns:1fr 1fr 1.15fr 14px; gap:5px; padding-right:4px; text-align:left }
+  .traffic-row .diagnostic-interface-name { grid-column:1/4; gap:1px 6px }
+  .traffic-row svg { grid-area:1/4 }
+  .traffic-row .spark { grid-area:2/3/3/5; height:26px }
+  .traffic-row :is(.traffic-rx,.traffic-tx) { font-size:13px }
+  .traffic-row :is(.traffic-rx,.traffic-tx) span { display:inline; font-size:11px }
+  .traffic-tools [role=group]:last-child { width:100% }
+  .traffic-tools [role=group]:last-child button { padding-inline:1px; flex:1; white-space:nowrap; font-size:12px }
+  .traffic-legend [data-scale] { order:4; flex-basis:100%; margin:0 }
+  .traffic-legend { gap:5px 10px; margin-top:7px }
+  .traffic-detail { padding:10px 6px }
+  .router-interfaces .interface-drag-handle { width:26px; padding:0 }
+}
+@container interfaces (max-width:308px) {
+  .traffic-row { grid-template-columns:1fr 1fr .65fr 12px; gap:3px }
+  .traffic-row :is(.traffic-rx,.traffic-tx) span:last-child { display:block }
+}
+@media (pointer:coarse) {
+  .traffic-tools button,.traffic-legend button { min-height:44px }
+}
+.diagnostic-interface-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-block:10px; gap:4px }
+.diagnostic-interface-tools :is(small,.traffic-status) { margin:0 }
+.router-interfaces-header { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center }
+.router-interfaces-header>span { margin-inline:0 }
+.router-interfaces-header>strong { font-size:13px; font-weight:400; color:var(--muted) }
+.router-interfaces-header .interface-connection-label { font-weight:600 }
+.interface-tool-buttons { margin-top:0; margin-left:auto }
+@container interfaces (max-width:620px) {
+  .interface-tool-buttons { width:100%; margin-top:6px }
+  .interface-order-status { font-size:11px }
+}

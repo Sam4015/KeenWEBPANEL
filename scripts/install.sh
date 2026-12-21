@@ -175,6 +175,7 @@ run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" collectstatic --noin
 chown -R root:root "$APP_DIR/staticfiles"
 chmod -R a+rX "$APP_DIR/staticfiles"
 systemctl enable --now keenetic-panel.service keenetic-check-status.timer keenetic-check-panels.timer certbot.timer
+bash "$APP_DIR/scripts/install-traffic.sh" "$APP_DIR" "$APP_DIR/.venv" "$ENV_FILE" "$SERVICE_USER" "$SERVICE_USER"
 systemctl reload nginx
 
 echo

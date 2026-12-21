@@ -1,11 +1,13 @@
     <article class="connection-card router-interface-card">
-      <div class="router-interfaces" data-interface-panel data-save-order-url="{% url 'interface_order' router.pk c.pk %}" data-save-interface-visibility-url="{% url 'interface_visibility' router.pk c.pk %}">
-        <div class="router-interfaces-header"><strong>Источник</strong><span class="interface-connection-label">{{ c.name }}</span><small>{% if c.interfaces_data %}<span class="interface-count">{{ c.interfaces_data|length }}</span>{% else %}Данные не получены{% endif %}</small>
+      <div class="router-interfaces" data-interface-panel data-traffic-url="{% url 'interface_traffic' router.pk c.pk %}" data-save-order-url="{% url 'interface_order' router.pk c.pk %}" data-save-interface-visibility-url="{% url 'interface_visibility' router.pk c.pk %}">
+        <div class="router-interfaces-header"><strong>Источник</strong><span class="interface-connection-label">{{ c.name }}</span>{% if not c.interfaces_data %}<small>Данные не получены</small>{% endif %}
           {% if c.interface_groups %}<div class="interface-tool-buttons"><button class="interface-filter-toggle" type="button" data-hide-inactive-toggle aria-pressed="{{ c.hide_inactive_interfaces|yesno:'true,false' }}">{% if c.hide_inactive_interfaces %}Показать все{% else %}Скрыть неактивные{% endif %}</button><button class="interface-filter-toggle" type="button" data-interface-type-filter-toggle aria-controls="interface-type-filter-{{ c.pk }}" aria-expanded="false">Фильтр интерфейсов</button></div>{% endif %}
         </div>
         {% if c.interface_groups %}
-        <div class="diagnostic-interface-tools"><small class="interface-order-status" data-interface-order-status aria-live="polite">Перетаскивайте строки, чтобы изменить порядок</small></div>
+        <div class="diagnostic-interface-tools"><span class="traffic-status" data-traffic-status></span><small class="interface-order-status" data-interface-order-status aria-live="polite">Перетаскивайте строки, чтобы изменить порядок</small></div>
         <div class="interface-type-filter" id="interface-type-filter-{{ c.pk }}" data-interface-type-filter hidden><strong>Показывать группы интерфейсов</strong>{% for group in c.interface_groups %}<label><input type="checkbox" data-interface-visibility-toggle value="{{ group.name }}" {% if group.name not in c.hidden_interface_groups %}checked{% endif %}>{{ group.name }}</label>{% endfor %}</div>
+        <div class="traffic-head" aria-hidden="true"><span>Интерфейс</span><span>За 5 минут</span><span class="traffic-rx">↓ Мбит/с</span><span class="traffic-tx">↑ Мбит/с</span><span>В работе</span></div>
+        {% include "panel/traffic.html" %}
         {% endif %}
         <div class="interface-groups-list">{% include "panel/interface_groups.html" with interfaces=c.interface_items hidden_groups=c.hidden_interface_groups %}</div>
       </div>

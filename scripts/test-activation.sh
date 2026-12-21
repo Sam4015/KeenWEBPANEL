@@ -233,4 +233,66 @@ with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as db:
 PY
 kill "$listener"
 trap - EXIT
+# Verify the unprivileged sampler through the actual second WG interface.
+# The RCI fixture exposes only a byte counter in this disposable namespace.
+mkdir -p /run/systemd/system/keenetic-traffic.service.d
+printf '[Service]\nNetworkNamespacePath=/run/netns/keen-ci\n' >/run/systemd/system/keenetic-traffic.service.d/20-lab.conf
+"${router[@]}" python3 -I - <<'PY' &
+import json, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Stats(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/rci/" and self.client_address[0] == "10.77.0.1"
+        assert self.headers["X-NDMA-TKN"] == "lab-only"
+        assert json.loads(self.rfile.read(int(self.headers["Content-Length"]))) == [
+            {"show": {"interface": {"name": "Bridge0", "stat": {}}}}]
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps([{"show":{"interface":{"stat":{
+            "rxbytes":int(time.monotonic()*10000), "txbytes":0}}}}]).encode())
+HTTPServer(("10.77.0.3", 80), Stats).serve_forever()
+PY
+listener=$!
+trap 'kill "$listener" 2>/dev/null || true' EXIT
+(
+    cd "$app"
+    set -a
+    source "$envfile"
+    source /etc/keen-wg/panel.env
+    set +a
+    "${net[@]}" runuser -u keenetic-webpanel -- "$app/.venv/bin/python" - <<'PY'
+import os, django, time
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+django.setup()
+from django.utils import timezone
+from panel.models import Connection, Router, TrafficWatch
+from panel.secrets import encrypt_secret
+router = Router.objects.get(name="second")
+peer = router.wg
+peer.handshake = peer.checked_at = timezone.now()
+peer.firewall_http = True
+peer.save(update_fields=["handshake", "checked_at", "firewall_http"])
+c = Connection.objects.create(router=router, wg_peer=peer, name="Traffic", method="vpn",
+    endpoint="http://10.77.0.3:80", auth_method="token", password="fernet$" + encrypt_secret("lab-only"),
+    interfaces_data=[{"name":"Bridge0","type":"Bridge"}], status="online", checked_at=timezone.now())
+TrafficWatch.objects.create(connection=c, until=int(time.time())+45)
+PY
+)
+bash scripts/install-traffic.sh "$app" "$app/.venv" "$envfile" keenetic-webpanel keenetic-webpanel
+runuser -u keenetic-webpanel -- python3 -I - "$data/data.sqlite3" <<'PY'
+import json, sqlite3, sys, time
+with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as db:
+    for _ in range(25):
+        rows = db.execute("SELECT stamp,counters FROM panel_trafficframe ORDER BY stamp").fetchall()
+        if len(rows) >= 2:
+            break
+        time.sleep(1)
+    assert len(rows) >= 2
+    before, after = [json.loads(counters)["Bridge::Bridge0"] for _, counters in rows[:2]]
+    assert after[0] > before[0] and after[1] == before[1] == 0
+    print("Traffic service received two WG samples", rows[1][0]-rows[0][0], "seconds apart")
+PY
+systemctl disable --now keenetic-traffic.service
+kill "$listener"
+trap - EXIT
 "${net[@]}" "$lab/usr/sbin/nginx" -c "$lab/nginx.conf" -s quit

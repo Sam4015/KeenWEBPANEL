@@ -436,12 +436,13 @@ document.querySelectorAll("[data-interface-panel]").forEach(panel=>{
   panel.addEventListener("pointerup",finishDrag);
   panel.addEventListener("pointercancel",finishDrag);
   panel.querySelectorAll(".diagnostic-interface").forEach(row=>row.addEventListener("keydown",event=>{
+    if(!event.target.matches("[data-interface-drag-handle]"))return;
     if(event.key!=="ArrowUp"&&event.key!=="ArrowDown")return;
     event.preventDefault();
     const sibling=event.key==="ArrowUp"?row.previousElementSibling:row.nextElementSibling;
     if(!sibling)return;
     groupList.insertBefore(row,event.key==="ArrowUp"?sibling: sibling.nextSibling);
-    row.focus();
+    event.target.focus();
     persistOrder();
   }));
 });
