@@ -24,7 +24,7 @@ ACME = {"default-domain": NAME, "default-domain-certificate-valid": True}
 
 
 @contextmanager
-def router_pair(acme=ACME, *, require_sni=True, hostname=NAME):
+def router_pair(acme=ACME, *, require_sni=True, hostname=NAME, direct=False):
     original = Keenetic.do_GET
 
     def get(handler):
@@ -36,7 +36,7 @@ def router_pair(acme=ACME, *, require_sni=True, hostname=NAME):
         handler.server.requests.append((handler.path, handler.headers["Host"]))
         handler.send_response(200)
         handler.end_headers()
-        handler.wfile.write(json.dumps({"acme": acme}).encode())
+        handler.wfile.write(json.dumps(acme if direct else {"acme": acme}).encode())
 
     with tls_router(plain=True) as http, tls_router(require_sni=require_sni, hostname=hostname) as tls:
         class Dial(socket.socket):
@@ -137,8 +137,9 @@ class UpgradeTests(TestCase):
                        return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)):
                 refresh_connection(self.c)
             self.assertFalse(tls.requests)
+            self.assertEqual(self.c.wg_https_misses, 1)
             tls.expected_login = {"invalid": True}
-            refresh_connection(self.c)
+            refresh_connection(self.c, manual_https=True)
             self.assertTrue(tls.requests)
         app.refresh_from_db()
         self.c.refresh_from_db()
@@ -156,7 +157,7 @@ class UpgradeTests(TestCase):
                 Connection.objects.update(username="changed")
                 return promote(connection, candidate)
             save.side_effect = concurrent
-            refresh_connection(self.c)
+            refresh_connection(self.c, manual_https=True)
             self.assertEqual(save.call_count, 2)
             self.assertEqual(Connection.objects.get().endpoint, self.http)
             self.assertTrue(WireGuardPeer.objects.get().firewall_http)
@@ -167,6 +168,7 @@ class UpgradeTests(TestCase):
             self.assertNotIn("outsider.invalid", tls.names)
             self.assertFalse(tls.requests)
             self.assertEqual(self.c.endpoint, self.http)
+        self.c.wg_https_last_try = None
         self.c.endpoint = "http://192.168.1.1:80"
         self.c.save()
         with router_pair(require_sni=False) as (http, tls):
@@ -208,3 +210,74 @@ class UpgradeTests(TestCase):
             with patch("panel.wg_upgrade.certificate_name") as lookup:
                 self.assertIsNone(verified_https(self.c, {"opener": object()}, just_tried_tls=False))
                 lookup.assert_not_called()
+
+    def test_three_misses_persist_but_regular_rci_continues(self):
+        start = timezone.now()
+        with router_pair({}) as (http, tls), patch("panel.wg_upgrade.initial_tls", side_effect=TimeoutError) as attempt:
+            for index in range(4):
+                now = start + timedelta(minutes=180 * index)
+                WireGuardPeer.objects.update(handshake=now, checked_at=now)
+                with patch("django.utils.timezone.now", return_value=now):
+                    call_command("wg_check")
+                    self.c.refresh_from_db()
+                    self.assertEqual(self.c.checked_at, now)
+                    self.assertEqual((self.c.endpoint, self.c.status), (self.http, "online"))
+                    self.assertEqual(self.c.wg_https_misses, min(index + 1, 3))
+                    self.assertEqual(attempt.call_count, min(index + 1, 3))
+                    self.assertEqual(self.c.wg_https_paused, index >= 2)
+                if index == 0:
+                    with patch("django.utils.timezone.now", return_value=now + timedelta(minutes=179)):
+                        call_command("wg_check")
+                        self.assertEqual(attempt.call_count, 1)
+            refresh_connection(self.c)
+            self.assertEqual(sum(path.endswith("acme") for path, _ in http.requests), 3)
+            self.assertEqual(attempt.call_count, 3)
+            self.assertFalse(tls.destinations)
+
+    def test_overlapping_refreshes_share_one_interval(self):
+        from .wg_upgrade import claim_attempt
+        stale = Connection.objects.get()
+        now = timezone.now()
+        self.assertTrue(claim_attempt(self.c, now))
+        self.assertFalse(claim_attempt(stale, now))
+        self.c.refresh_from_db()
+        self.assertFalse(claim_attempt(self.c, now + timedelta(minutes=179)))
+        self.assertTrue(claim_attempt(self.c, now + timedelta(minutes=180)))
+
+    def test_manual_check_after_pause_reports_timeout_then_accepts_direct_acme(self):
+        from django.urls import reverse
+        url = reverse("connection_check", args=[self.c.router_id, self.c.pk])
+        previous = timezone.now()
+        Connection.objects.update(wg_https_misses=3, wg_https_last_try=previous)
+        page = self.client.get(self.path, secure=True)
+        self.assertContains(page, "Автопроверка HTTPS остановлена")
+        self.assertContains(page, 'name="check_https"')
+        with patch("panel.wg_views.enqueue_checks"), router_pair({}), patch(
+                "panel.wg_upgrade.initial_tls", side_effect=TimeoutError):
+            page = self.client.post(url, {"check_https": "1"}, secure=True, follow=True)
+            self.assertContains(page, "Истекло время ожидания HTTPS на порту 443")
+            self.assertContains(page, "Сохранён HTTP через WireGuard")
+            self.assertNotContains(page, "время работы обновлены")
+        self.c.refresh_from_db()
+        self.assertEqual((self.c.endpoint, self.c.wg_https_misses, self.c.wg_https_last_try), (self.http, 3, previous))
+        with patch("panel.wg_views.enqueue_checks"), router_pair(direct=True) as (http, tls):
+            page = self.client.post(url, {"check_https": "1"}, secure=True, follow=True)
+            self.assertContains(page, "переведено на HTTPS через WireGuard")
+            self.assertEqual(set(tls.destinations), {(self.peer.ip, 443)})
+            with patch("panel.urls.refresh_connection") as probe:
+                self.client.post(url, {"check_https": "1"}, secure=True)
+                probe.assert_not_called()
+        self.c.refresh_from_db()
+        self.assertEqual((self.c.endpoint, self.c.wg_https_misses, self.c.wg_https_last_try),
+                         (f"https://{NAME}:443", 0, None))
+
+    def test_login_refusal_and_offline_do_not_count_as_missing_certificates(self):
+        with router_pair(direct=True) as (http, tls):
+            tls.expected_login = {"invalid": True}
+            refresh_connection(self.c)
+            self.c.refresh_from_db()
+            self.assertEqual((self.c.endpoint, self.c.wg_https_misses), (self.http, 0))
+            http.expected_login = {"invalid": True}
+            refresh_connection(self.c)
+            self.c.refresh_from_db()
+            self.assertEqual((self.c.status, self.c.wg_https_misses), ("offline", 0))

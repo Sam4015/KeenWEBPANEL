@@ -544,12 +544,26 @@ def connection_check(request, pk, connection_pk):
     connection = get_object_or_404(
         Connection, router__owner=request.user, router_id=pk, pk=connection_pk,
     )
+    check_https = request.POST.get("check_https") == "1"
+    if check_https:
+        if not connection.wg_peer_id or connection.wg_peer.router_id != pk:
+            return HttpResponseBadRequest("Выберите управление через WireGuard.")
+        if connection.endpoint.startswith("https://"):
+            messages.info(request, "Подключение уже использует HTTPS через WireGuard.")
+            return redirect("router", pk=pk)
+        if not connection.endpoint.startswith("http://") or not connection.endpoint.endswith(":80"):
+            messages.warning(request, "Автопереход доступен только для HTTP на порту 80.")
+            return redirect("router", pk=pk)
+    was_http = connection.wg_peer_id and connection.endpoint.startswith("http://")
     if connection.wg_peer_id and connection.wg_peer.router_id == pk:
         wg_views.enqueue_checks(connection.wg_peer_id)
     try:
         # Manual check bypasses the scheduled interval and refreshes the current
         # version, model, uptime, system data and network interfaces from RCI.
-        connection = refresh_connection(connection) or connection
+        if check_https:
+            refresh_connection(connection, manual_https=True)
+        else:
+            connection = refresh_connection(connection) or connection
         connection.refresh_from_db()
     except Connection.DoesNotExist:
         return redirect("clients")
@@ -572,7 +586,13 @@ def connection_check(request, pk, connection_pk):
     if request.headers.get("Accept") == "application/json":
         return JsonResponse({"status": connection.status})
     if connection.status == Connection.Status.ONLINE:
-        messages.success(request, f"Данные роутера «{connection.name}» и время работы обновлены.")
+        if was_http and connection.endpoint.startswith("https://"):
+            messages.success(request, f"Вход подтверждён. Управление роутером «{connection.name}» переведено на HTTPS через WireGuard.")
+        elif check_https:
+            issue = getattr(connection, "https_issue", "") or "Вход по HTTPS не подтверждён."
+            messages.warning(request, f"HTTPS не подключён. {issue} Сохранён HTTP через WireGuard.")
+        else:
+            messages.success(request, f"Данные роутера «{connection.name}» и время работы обновлены.")
     else:
         detail = connection.diagnostic_message or "Роутер не ответил на проверку."
         messages.warning(request, f"Не удалось получить свежие данные от «{connection.name}»: {detail}",

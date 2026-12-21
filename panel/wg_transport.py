@@ -208,6 +208,24 @@ def read_peer_pin(peer, lan=""):
 
 
 DEVICE_NAME = re.compile(r"[a-f0-9]{24}[.](?:keenetic|netcraze)[.]io")
+NDNS_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.](?:keenetic|netcraze)[.]link")
+
+
+def acme_name(data, *, allow_ndns=False):
+    """RCI GET can return the ACME object directly, while CLI results wrap it."""
+    if not isinstance(data, dict):
+        return
+    acme = data.get("acme", data)
+    if not isinstance(acme, dict):
+        return
+    name = acme.get("default-domain")
+    if (acme.get("default-domain-certificate-valid") is True
+            and isinstance(name, str) and DEVICE_NAME.fullmatch(name.lower())):
+        return name.lower()
+    name = acme.get("ndns-domain")
+    if (allow_ndns and acme.get("ndns-domain-acme") is True and acme.get("ndns-domain-error") is False
+            and isinstance(name, str) and NDNS_NAME.fullmatch(name.lower())):
+        return name.lower()
 
 
 def discover_name(peer, alias):
@@ -227,11 +245,7 @@ def discover_name(peer, alias):
     opener = build_opener(*handlers(origin, peer.ip))
     with opener.open(origin + "/rci/show/acme", timeout=2) as response:
         data = json.loads(response.read(16384))
-    acme = data.get("acme") if isinstance(data, dict) else None
-    if isinstance(acme, dict) and acme.get("default-domain-certificate-valid") is True:
-        name = acme.get("default-domain")
-        if isinstance(name, str) and DEVICE_NAME.fullmatch(name.lower()):
-            return name.lower()
+    return acme_name(data)
 
 
 def initial_tls(peer):

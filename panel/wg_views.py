@@ -404,7 +404,13 @@ def access(request, pk):
                            wg_auto_lan=None, wg_auto_http=not current and request.POST.get("wg_http") == "on")
             if action in ("password", "domain_login"):
                 profile["wg_quick_login"] = False
+            if not current or profile["endpoint"] != current.endpoint:
+                profile.update(wg_https_misses=0, wg_https_last_try=None)
             if verify:
+                if current and current.endpoint == profile["endpoint"]:
+                    # Re-saving the same HTTP profile must not restart its automatic checks.
+                    fields.pop("wg_https_misses", None)
+                    fields.pop("wg_https_last_try", None)
                 profile.update(fields)
             Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
     if verify:

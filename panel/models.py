@@ -221,6 +221,8 @@ class Connection(models.Model):
                                      related_name="rci", on_delete=models.CASCADE)
     # Empty for ordinary profiles, "pending" for first contact, then SHA-256 of the TLS leaf.
     wg_tls_pin = models.CharField(max_length=64, blank=True, editable=False)
+    wg_https_misses = models.PositiveSmallIntegerField(default=0, editable=False)
+    wg_https_last_try = models.DateTimeField(null=True, editable=False)
     # First contact only. Never infer consent from an existing management profile.
     wg_auto_lan = models.GenericIPAddressField(protocol="IPv4", null=True, blank=True, editable=False)
     wg_auto_http = models.BooleanField(default=False, editable=False)
@@ -254,6 +256,12 @@ class Connection(models.Model):
     interface_order = models.JSONField(default=list, blank=True)
     hidden_interface_groups = models.JSONField(default=list, blank=True)
     hide_inactive_interfaces = models.BooleanField(default=False)
+
+    HTTPS_MISS_LIMIT = 3
+
+    @property
+    def wg_https_paused(self):
+        return self.wg_https_misses >= self.HTTPS_MISS_LIMIT
 
     @property
     def interface_groups(self):

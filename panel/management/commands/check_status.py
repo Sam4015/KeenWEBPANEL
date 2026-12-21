@@ -181,12 +181,18 @@ def probe_connection(connection, *, session=None):
         return not connection.wg_peer_id and error.code in {401, 403, 429}, ""
     except (OSError, ValueError) as error:
         reason = getattr(error, "reason", error)
+        if (session is not None and connection.wg_peer_id and endpoint.scheme == "https"
+                and opener is None and isinstance(reason, (TimeoutError, ConnectionError, ssl.SSLError))):
+            session["tls_unavailable"] = True
         if connection.wg_peer_id and isinstance(reason, ssl.SSLCertVerificationError):
             connection.diagnostic_message = (
                 "Сертификат HTTPS изменился или истёк. Проверьте сертификат в настройках доступа."
                 if connection.wg_tls_pin else
                 "Сертификат HTTPS не прошёл проверку. Проверьте домен роутера, срок и цепочку доверия."
             )
+        elif (connection.wg_peer_id and endpoint.scheme == "https" and endpoint.port == 443
+              and isinstance(reason, (TimeoutError, ConnectionRefusedError))):
+            connection.diagnostic_message = tls_diagnostic(reason)
         elif connection.wg_peer_id and isinstance(reason, ssl.SSLError):
             if tls_diagnostic(reason) == SNI_REQUIRED:
                 connection.diagnostic_message = ("Keenetic отклонил имя TLS (SNI). Сверьте домен в настройках доступа."
@@ -503,19 +509,22 @@ def update_system_diagnostics(connection, data, checked_at):
     connection.save(update_fields=system_fields(connection, data, checked_at))
 
 
-def read_status(connection, *, timeout=15, upgrade=False):
+def read_status(connection, *, timeout=15, upgrade=False, manual_https=False):
     """Read diagnostics with the same login, also for an unsaved access profile."""
     now = timezone.now()
     session = {}
     connection.diagnostic_message = ""
+    connection.https_issue = ""
     enrolling = connection.wg_tls_pin == "pending"
     online, version = probe_connection(connection, session=session)
     # An explicitly selected HTTP address gets its first check as requested.
     # Automatic enrollment can use the authenticated session straight away.
     if (online and upgrade and connection.wg_peer_id and connection.endpoint.startswith("http://")
-            and (enrolling or connection.checked_at or not connection.pk)):
+            and (manual_https or enrolling or connection.checked_at or not connection.pk)
+            and (manual_https or not connection.wg_https_paused)):
         from panel.wg_upgrade import promote, verified_https
-        result = verified_https(connection, session, just_tried_tls=enrolling or not connection.pk)
+        result = verified_https(connection, session, just_tried_tls=enrolling or not connection.pk,
+                                automatic_at=None if manual_https else now)
         if result:
             candidate, secure = result
             # The access form validates an unsaved profile and commits it itself.
@@ -523,12 +532,16 @@ def read_status(connection, *, timeout=15, upgrade=False):
                 connection.endpoint, connection.wg_tls_pin = candidate.endpoint, candidate.wg_tls_pin
                 connection.wg_auto_http, connection.wg_auto_lan = False, None
                 connection.wg_peer.firewall_http = False
+                connection.wg_https_misses, connection.wg_https_last_try = 0, None
                 session = secure
     connection.status = Connection.Status.ONLINE if online else Connection.Status.OFFLINE
     if connection.wg_tls_pin == "pending" and connection.wg_peer_id and not connection.wg_peer.handshake:
         connection.status = Connection.Status.UNKNOWN
     connection.checked_at = now
     update_fields = ["status", "checked_at"]
+    if not manual_https and session.get("https_missing"):
+        connection.wg_https_misses += 1
+        update_fields.extend(["wg_https_misses", "wg_https_last_try"])
     if version:
         connection.firmware = version
         connection.firmware_at = now
@@ -575,19 +588,22 @@ def read_status(connection, *, timeout=15, upgrade=False):
     return {field: getattr(connection, field) for field in update_fields + ["diagnostic_message"]}
 
 
-def refresh_connection(connection):
+def refresh_connection(connection, *, manual_https=False):
     was_online = connection.status == Connection.Status.ONLINE
-    fields = read_status(connection, upgrade=True)
+    fields = read_status(connection, upgrade=True, manual_https=manual_https)
     if connection.wg_peer_id:
         # Never overwrite a concurrent change of credentials, endpoint or peer.
         if connection.wg_tls_pin == "pending" and connection.status == "unknown":
             fields["checked_at"] = connection.checked_at = None
-        updated = Connection.objects.filter(
+        current = Connection.objects.filter(
             pk=connection.pk, wg_peer_id=connection.wg_peer_id, wg_peer__public=connection.wg_peer.public,
             wg_peer__deleting=False, wg_tls_pin=connection.wg_tls_pin, endpoint=connection.endpoint,
             wg_auto_lan=connection.wg_auto_lan, wg_auto_http=connection.wg_auto_http,
             username=connection.username, auth_method=connection.auth_method, password=connection.password,
-        ).update(**fields)
+        )
+        if "wg_https_misses" in fields:
+            current = current.filter(wg_https_last_try=connection.wg_https_last_try)
+        updated = current.update(**fields)
         if updated and not was_online and connection.status == Connection.Status.ONLINE:
             # Also cover a first login via the manual check button.
             from panel.wg_firewall import pending

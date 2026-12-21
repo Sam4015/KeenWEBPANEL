@@ -12,9 +12,15 @@
     {% elif saved and wg_connection.status == "online" and auto_http %}
       <div class="wg-guide">
         <strong>HTTP внутри WireGuard</strong>
-        <small>Каждые 180 минут панель проверяет, доступен ли HTTPS. Когда вход подтвердится, управление и автовход перейдут на HTTPS автоматически.</small>
+        {% if wg_connection.wg_https_paused %}
+          <small>За три попытки панель не получила подходящий сертификат. Автопроверка HTTPS остановлена. Опрос роутера по HTTP продолжается.</small>
+        {% else %}
+          <small>Панель проверяет HTTPS раз в 180 минут. После трёх попыток без подходящего сертификата останется HTTP. После успешного входа управление и автовход перейдут на HTTPS.</small>
+          {% if wg_connection.wg_https_misses %}<small>Попыток без сертификата — {{ wg_connection.wg_https_misses }} из {{ wg_connection.HTTPS_MISS_LIMIT }}.</small>{% endif %}
+        {% endif %}
         <form method="post" action="{% url 'connection_check' router.pk wg_connection.pk %}">{% csrf_token %}
-          <button type="submit" class="primary wide">Проверить HTTPS сейчас</button>
+          <input type="hidden" name="check_https" value="1">
+          <button type="submit" class="primary wide">{% if wg_connection.wg_https_paused %}Проверить HTTPS вручную{% else %}Проверить HTTPS сейчас{% endif %}</button>
         </form>
       </div>
     {% elif saved and not need_domain %}
