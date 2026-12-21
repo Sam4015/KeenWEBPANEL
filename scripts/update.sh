@@ -193,6 +193,13 @@ for path in "$TMP_DIR/source/manage.py" "$TMP_DIR/source/requirements.txt" "$TMP
     }
 done
 
+# Single-use update for the activated hub. The generic installer
+# cannot preserve the service account ACLs or the hub timers.
+if [[ "$SOURCE_REF" != main ]]; then
+    /usr/bin/python3 -I "$TMP_DIR/source/scripts/once-26939d8.py" "$APP_DIR" "$ENV_FILE" "$BACKUP_DIR"
+    exit 0
+fi
+
 stop_panel_units
 UNITS_STOPPED=1
 
