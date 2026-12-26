@@ -1,6 +1,6 @@
 <div data-ip-choices>
   {{ choices.wg_address.as_field_group }}
-  <small data-auto-info>Сначала проверим HTTPS по IP WireGuard. Если он недоступен, попробуем разрешённые ниже варианты.</small>
+  <small data-auto-info>Сначала проверим HTTPS по адресу WireGuard.</small>
   {% if choices.lan %}
     <label class="app-toggle" data-auto-lan>
       <input type="checkbox" name="wg_lan" autocomplete="off" value="{{ choices.lan }}"{% if choices.wg_lan.value == choices.lan %} checked{% endif %}>

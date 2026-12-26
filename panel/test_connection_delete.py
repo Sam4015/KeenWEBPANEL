@@ -68,10 +68,14 @@ class ConnectionDeleteTests(TestCase):
         for app in (shortcut, awg):
             ProxyGrant.objects.create(app=app, host_id=uuid.uuid4(), session_id=self.client.session.session_key,
                                       expires=timezone.now() + timedelta(minutes=5))
-        for path in (self.base, self.base + "wg/access/", self.base + "wg/rci/"):
-            page = self.client.get(path, secure=True)
-            self.assertContains(page, f'action="{self.rci_path}"', count=1)
-            self.assertContains(page, "Удалить доступ RCI")
+        page = self.client.get(self.base, secure=True)
+        self.assertContains(page, f'action="{self.rci_path}"', count=1)
+        self.assertContains(page, "Удалить доступ RCI")
+        self.assertNotContains(page, "lab-only")
+        for path in ("wg/access/", "wg/rci/"):
+            page = self.client.get(self.base + path, secure=True)
+            self.assertNotContains(page, self.rci_path)
+            self.assertNotContains(page, "Удалить доступ RCI")
             self.assertNotContains(page, "lab-only")
         response = self.client.post(self.rci_path, {"confirm": "delete-rci"}, secure=True, follow=True)
         self.assertContains(response, "Туннель WireGuard сохранён")
@@ -98,7 +102,7 @@ class ConnectionDeleteTests(TestCase):
         for enabled in (True, False):
             self.peer.firewall_enabled = enabled
             self.peer.save()
-            page = self.client.get(self.base + "wg/access/", secure=True)
+            page = self.client.get(self.base, secure=True)
             self.assertNotContains(page, self.rci_path)
             self.assertContains(page, "К правилам")
             self.client.post(self.rci_path, data, secure=True)
@@ -112,6 +116,6 @@ class ConnectionDeleteTests(TestCase):
         self.assertTrue(self.router.connections.filter(pk=self.rci.pk).exists())
         self.peer.deleting = True
         self.peer.save()
-        self.assertNotContains(self.client.get(self.base + "wg/access/", secure=True), self.rci_path)
+        self.assertNotContains(self.client.get(self.base, secure=True), self.rci_path)
         self.client.post(self.rci_path, {"confirm": "delete-rci"}, secure=True)
         self.assertEqual(self.router.connections.count(), 2)

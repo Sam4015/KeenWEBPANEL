@@ -1,18 +1,20 @@
-{% if domain_form %}
-  <h3>Имя сертификата</h3>
-    <form method="post" class="form-card">{% csrf_token %}
-      {{ domain_form.as_p }}
-      {% if replace_login %}
-        {{ login.as_p }}
-      {% else %}
-        <small>Если Keenetic открыт по HTTPS, скопируйте адрес страницы из браузера и вставьте сюда. Останется только имя роутера.</small>
-        {% if local_router %}
-          <small>Если вы в сети этого клиента и уже вошли на http://{{ local_router }}, откройте данные сертификата и вставьте сюда весь ответ.</small>
-          <a class="secondary wide" href="http://{{ local_router }}/rci/show/acme" target="_blank" rel="noopener noreferrer">Открыть данные сертификата <svg aria-hidden="true"><use href="#i-open"/></svg></a>
-        {% endif %}
-        <small>Можно также выполнить <b>show acme</b> в консоли роутера на странице <b>/a</b> и вставить ответ целиком.</small>
-      {% endif %}
-      <button class="primary wide" name="access" value="{% if replace_login %}domain_login{% else %}domain{% endif %}">Проверить и сохранить</button>
-    </form>
-
+<form method="post" class="form-card">{% csrf_token %}
+  {% if replace_login %}
+    <strong>Проверьте логин и пароль для этого имени.</strong>
+  {% else %}
+    <small>Вставьте HTTPS-адрес веб-интерфейса роутера или имя из сертификата. Подключение останется внутри WireGuard.</small>
+  {% endif %}
+  {{ domain_form.as_p }}
+  {% if replace_login %}{{ login.as_p }}{% endif %}
+  <button class="primary wide" name="access" value="{% if replace_login %}domain_login{% else %}domain{% endif %}">Проверить и сохранить</button>
+</form>
+{% if not replace_login %}
+  <details class="access-help">
+    <summary>Где найти имя сертификата?</summary>
+    {% if local_router %}
+      <p>Если вы в сети этого клиента и уже вошли на http://{{ local_router }}, откройте данные сертификата и вставьте ответ целиком.</p>
+      <a class="secondary wide" href="http://{{ local_router }}/rci/show/acme" target="_blank" rel="noopener noreferrer">Открыть данные сертификата <svg aria-hidden="true"><use href="#i-open"/></svg></a>
+    {% endif %}
+    <p>В консоли роутера на странице <b>/a</b> выполните <b>show acme</b> и вставьте ответ в поле выше.</p>
+  </details>
 {% endif %}

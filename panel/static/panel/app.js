@@ -87,7 +87,15 @@ document.querySelectorAll("[data-target-preview]").forEach(preview => {
 });
 
 document.querySelectorAll("select[data-wg-rci]").forEach(scheme=>{
-  const {hostname, port, internal} = scheme.form.elements;
+  const {hostname, port, internal, auth_method, username, password} = scheme.form.elements;
+  function showLogin() {
+    const token = auth_method.value === "token";
+    username.closest("p").hidden = username.disabled = token;
+    username.required = !token;
+    password.labels[0].textContent = token ? "Токен доступа" : "Пароль Keenetic";
+  }
+  auth_method.addEventListener("change", () => { password.value = ""; showLogin(); });
+  showLogin();
   function showFields() {
     const tls = scheme.value === "https";
     for (const [field, active] of [[hostname, tls], [internal, !tls]]) {

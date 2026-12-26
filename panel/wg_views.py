@@ -237,7 +237,7 @@ def access(request, pk):
     action = request.POST.get("access")
     local = action == "local"
     configured_name = current and not current.wg_tls_pin and current.endpoint.startswith("https://")
-    if configured_name and not local and (current.auth_method != "digest" or action not in (None, "password")):
+    if configured_name and action and not local and (current.auth_method != "digest" or action != "password"):
         return redirect("wg_rci", pk=pk)
     saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
     pinned = bool(current and valid_pin(current.wg_tls_pin))
@@ -259,26 +259,44 @@ def access(request, pk):
     context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,
                "pin": current.wg_tls_pin if pinned else ""}
 
-    context["configured_name"] = configured_name
     context["fix_login"] = bool(current and current.diagnostic_message == WG_LOGIN_REFUSED)
     context["inspect_pin"] = bool(pinned and "Сертификат HTTPS" in current.diagnostic_message)
     context["auto_http"] = saved and urlsplit(current.endpoint).port == 80
     if binding:
         context["local_binding"] = binding
-        context["local_open"] = local
         context["local_form"] = wg_setup.LocalAccess(request.POST if local else None, peer=peer)
     can_name = saved or (current and current.wg_tls_pin == "pending" and current.password.startswith("fernet$"))
     if can_name:
         context["domain_form"] = CertificateNameForm(
             request.POST if named else None, initial={"hostname": suggested_hostname(peer)})
-        context["need_domain"] = named or current.diagnostic_message in SNI_MESSAGES
-        if context["need_domain"] and not local:
-            context["local_open"] = False
+        context["need_domain"] = named or (not local and current.diagnostic_message in SNI_MESSAGES)
         context["replace_login"] = action == "domain_login"
         if context["need_domain"]:
             context["local_router"] = lan_address(peer.ip)
 
     def show():
+        # Render only the selected repair. Never send unrelated credential
+        # fields, certificate details or action forms with the overview.
+        editors = {"login": not current or current.auth_method == "digest",
+                   "address": bool(binding), "name": can_name, "certificate": pinned}
+        if context.get("guide"):
+            editor = "guide"
+        elif not current:
+            editor = "login"
+        elif request.method == "GET" and "edit" in request.GET:
+            requested = request.GET["edit"]
+            editor = requested if editors.get(requested) else ""
+        elif action == "password" or (not action and context["fix_login"]):
+            editor = "login"
+        elif pinned and (action in ("inspect", "replace") or context["inspect_pin"]):
+            editor = "certificate"
+        elif local and not context.get("need_domain"):
+            editor = "address"
+        elif context.get("need_domain") and can_name:
+            editor = "name"
+        else:
+            editor = ""
+        context.update(editor=editor, editors=editors, tunnel=peer.tunnel)
         return render(request, "panel/access.html", context)
 
     if request.method != "POST":
@@ -373,7 +391,7 @@ def access(request, pk):
                 if guide and local and not request.POST.get("wg_lan"):
                     guide.update(tried_http=True, denied=isinstance(error, HTTPPolicyDenied))
                     if guide["denied"] or guide["lan"]:
-                        context.update(guide=guide, local_open=False)
+                        context["guide"] = guide
             except HubError as error:
                 ok, detail = False, str(error)
             except InvalidToken:
@@ -392,8 +410,6 @@ def access(request, pk):
                         guide = wg_setup.guided_access(peer, current)
                         if guide and guide["lan"]:
                             context["guide"] = dict(guide, tried_http=True)
-                    if local and profile["endpoint"].startswith("https://"):
-                        context["local_open"] = False
                 messages.error(request, f"{detail} Старые настройки сохранены.")
                 return show()
         with transaction.atomic():
@@ -452,12 +468,13 @@ class RCIForm(forms.Form):
     )
     hostname = forms.CharField(
         label="Домен сертификата роутера", required=False, max_length=253, validators=[validate_domain],
-        help_text="Подойдёт свой домен, KeenDNS или CrazeDNS без https:// и порта. "
-                  "Панель проверит сертификат по этому имени и подключится по VPN-адресу роутера.",
+        help_text="Введите имя без https:// и порта. Соединение останется внутри WireGuard.",
     )
     port = forms.IntegerField(label="Порт управления", min_value=1, max_value=65535, initial=443)
-    auth_method = forms.ChoiceField(label="Авторизация RCI", choices=Connection.AuthMethod.choices)
-    username = forms.CharField(label="Логин для пароля", required=False, max_length=150)
+    auth_method = forms.ChoiceField(label="Способ входа", choices=[
+        (Connection.AuthMethod.DIGEST, "Пароль"), (Connection.AuthMethod.TOKEN, "Токен доступа (KeeneticOS 5.1.9+)"),
+    ])
+    username = forms.CharField(label="Логин Keenetic", required=False, max_length=150)
     password = forms.CharField(label="Пароль или токен", widget=forms.PasswordInput,
                                strip=False, max_length=255)
     internal = forms.BooleanField(
@@ -524,7 +541,7 @@ def rci(request, pk):
                     profile.update(fields)
             if form.errors:
                 return render(request, "panel/form.html", {
-                    "title": "Изменить доступ", "form": form, "router": peer.router, "peer": peer,
+                    "title": "Порт и способ входа", "form": form, "router": peer.router, "peer": peer,
                 })
         with transaction.atomic():
             shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
@@ -544,12 +561,8 @@ def rci(request, pk):
         apps_changed(request, peer)
         messages.success(request, "Вход подтверждён." if verify else "Настройки сохранены. Проверим вход после подключения туннеля.")
         return redirect("router", pk=pk)
-    current = getattr(peer, "rci", None)
-    binding = wg_setup.local_binding(peer, current)
     return render(request, "panel/form.html", {
-        "local_binding": binding, "local_form": wg_setup.LocalAccess(peer=peer) if binding else None,
-        "title": f"RCI через WireGuard · {peer.ip}", "form": form,
-        "router": peer.router, "peer": peer, "removable_connection": getattr(peer, "rci", None),
+        "title": "Порт и способ входа", "form": form, "router": peer.router, "peer": peer,
     })
 
 

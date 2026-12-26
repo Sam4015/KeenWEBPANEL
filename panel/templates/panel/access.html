@@ -2,98 +2,93 @@
 {% block title %}Доступ к роутеру{% endblock %}
 {% block content %}
 <div class="narrow">
-  <a class="back-link" href="{% url 'router' router.pk %}">← К карточке клиента</a>
+  {% if editor and wg_connection %}
+    <a class="back-link" href="{% url 'wg_access' router.pk %}?edit=overview">← К настройкам доступа</a>
+  {% else %}
+    <a class="back-link" href="{% url 'router' router.pk %}">← К карточке клиента</a>
+  {% endif %}
   <section class="card access-card">
-    <div><small>{{ router.name }} · WireGuard</small><h1>Доступ к роутеру</h1></div>
-    {% if fix_login and not replace_login %}
-      <p>Проверьте логин и пароль. Сохраним их после подтверждения входа через тот же туннель.</p>
-    {% elif guide %}
+    <div><small>{{ router.name }} · WireGuard</small>
+      <h1>{% if editor == "login" and wg_connection %}Логин и пароль{% elif editor == "address" %}Адрес и протокол{% elif editor == "name" %}Имя сертификата{% elif editor == "certificate" %}Сертификат роутера{% else %}Доступ к роутеру{% endif %}</h1>
+    </div>
+
+    {% if editor == "guide" %}
       {% include "panel/wg_guide.html" %}
-    {% elif replace_login %}
-      <p>Панель проверит новые данные через WireGuard перед сохранением.</p>
-    {% elif saved and wg_connection.status == "online" and auto_http %}
-      <div class="wg-guide">
-        <strong>HTTP внутри WireGuard</strong>
-        {% if wg_connection.wg_https_paused %}
-          <small>За три попытки панель не получила подходящий сертификат. Автопроверка HTTPS остановлена. Опрос роутера по HTTP продолжается.</small>
-        {% else %}
-          <small>Панель проверяет HTTPS раз в 180 минут. После трёх попыток без подходящего сертификата останется HTTP. После успешного входа управление и автовход перейдут на HTTPS.</small>
-          {% if wg_connection.wg_https_misses %}<small>Попыток без сертификата — {{ wg_connection.wg_https_misses }} из {{ wg_connection.HTTPS_MISS_LIMIT }}.</small>{% endif %}
+      {% if need_domain and domain_form %}<a href="?edit=name">Указать имя сертификата</a>{% endif %}
+    {% elif editor == "login" %}
+      <form method="post" class="form-card">{% csrf_token %}
+        {% if wg_connection %}
+          {% if fix_login %}<strong>Роутер отклонил данные входа.</strong>{% endif %}
+          <small>Проверим новые данные перед сохранением. После сохранения автовход потребуется включить заново.</small>
         {% endif %}
-        <form method="post" action="{% url 'connection_check' router.pk wg_connection.pk %}">{% csrf_token %}
-          <input type="hidden" name="check_https" value="1">
-          <button type="submit" class="primary wide">{% if wg_connection.wg_https_paused %}Проверить HTTPS вручную{% else %}Проверить HTTPS сейчас{% endif %}</button>
-        </form>
-      </div>
-    {% elif saved and not need_domain %}
-      <form method="post">{% csrf_token %}
-        <p>Проверим HTTPS через WireGuard с сохранёнными данными. Если войти не получится, настройки останутся прежними.</p>
-        <button class="primary wide" name="access" value="reuse">Проверить HTTPS</button>
-      </form>
-    {% elif need_domain %}
-      <p>Роутер запросил имя сертификата. Укажите его вручную, если автоматическая проверка не помогла.</p>
-    {% elif configured_name or pin %}
-      <p>HTTPS через WireGuard · {{ peer.ip }}</p>
-    {% elif not pin %}
-      <p>Панель сама подберёт способ входа через WireGuard.</p>
-    {% endif %}
-    {% if not replace_login %}
-    {% if wg_connection and not fix_login %}
-      <details{% if login.errors %} open{% endif %}><summary>Изменить логин и пароль</summary>
-    {% endif %}
-    <form method="post" class="form-card">{% csrf_token %}
-      {% if not wg_connection %}
-        <label for="{{ login.wg_password.id_for_label }}">Пароль роутера</label>
-        {{ login.wg_password }}{{ login.wg_password.errors }}
-        <details class="wg-more"{% if login.wg_username.errors %} open{% endif %}>
-          <summary>Дополнительно · {{ login.wg_username.value|default:"admin" }}</summary>
-          {{ login.wg_username.as_field_group }}
-          <label class="app-toggle"><input type="checkbox" name="wg_http" autocomplete="off"{% if not login.is_bound or request.POST.wg_http == "on" %} checked{% endif %}> Разрешить резервный HTTP внутри WireGuard</label>
-        </details>
-        <small>Сначала проверим HTTPS. Если понадобится HTTP, он останется внутри туннеля.</small>
-      {% else %}
         {{ login.as_p }}
-      {% endif %}
-      <button class="primary wide" name="access" value="password">{% if wg_connection %}Проверить и сохранить{% else %}Подключить управление{% endif %}</button>
-    </form>
-    {% if wg_connection and not fix_login %}</details>{% endif %}
-    {% endif %}
-    {% if pin %}
-      <details class="access-help"{% if candidate or inspect_pin %} open{% endif %}>
-        <summary>Сертификат роутера</summary>
+        {% if not wg_connection %}
+          <label class="app-toggle"><input type="checkbox" name="wg_http" autocomplete="off"{% if not login.is_bound or request.POST.wg_http == "on" %} checked{% endif %}> Разрешить HTTP внутри WireGuard, если HTTPS недоступен</label>
+        {% endif %}
+        <button class="primary wide" name="access" value="password">{% if wg_connection %}Проверить и сохранить{% else %}Подключить управление{% endif %}</button>
+      </form>
+      {% if not wg_connection %}<a class="text-btn" href="{% url 'wg_rci' router.pk %}">Другой порт или токен</a>{% endif %}
+    {% elif editor == "address" %}
+      {% include "panel/ip_access.html" %}
+    {% elif editor == "name" %}
+      {% include "panel/wg_certificate_name.html" %}
+    {% elif editor == "certificate" %}
+      <form method="post">{% csrf_token %}
+        {% if inspect_pin %}<strong>Проверьте сертификат перед входом</strong>{% endif %}
         <small>Сохранённый отпечаток SHA-256</small><code>{{ pin }}</code>
-        <form method="post">{% csrf_token %}
-          {% if candidate %}
-            <strong>Сертификат изменился</strong>
-            <code>{{ candidate }}</code>
-            <p>Сверьте новый отпечаток с сертификатом на роутере. Если вы не уверены в замене, закройте страницу.</p>
-            <input type="hidden" name="candidate" value="{{ candidate }}">
-            <input type="hidden" name="previous" value="{{ pin }}">
-            <button class="secondary" name="access" value="replace">Я сверил отпечаток, принять</button>
+        {% if candidate %}
+          <strong>Сертификат изменился</strong>
+          <code>{{ candidate }}</code>
+          <p>Сверьте новый отпечаток с сертификатом на роутере. Если вы не уверены в замене, закройте страницу.</p>
+          <input type="hidden" name="candidate" value="{{ candidate }}">
+          <input type="hidden" name="previous" value="{{ pin }}">
+          <button class="secondary wide" name="access" value="replace">Я сверил отпечаток, принять</button>
+        {% else %}
+          <button class="secondary wide" name="access" value="inspect">Сверить сертификат</button>
+        {% endif %}
+      </form>
+    {% else %}
+      <div class="access-state">
+        <div class="between wrap">
+          <strong class="row"><svg aria-hidden="true"><use href="#i-lock"/></svg>{% if wg_connection.wg_tls_pin == "pending" %}WireGuard{% elif wg_connection.endpoint|slice:":7" == "http://" %}HTTP через WireGuard{% else %}HTTPS через WireGuard{% endif %}</strong>
+          {% if tunnel.0 != "online" %}<span class="badge {{ tunnel.0 }}"><i></i>{{ tunnel.1 }}</span>
+          {% elif wg_connection.status == "unknown" %}<span class="badge unknown"><i></i>Ожидает проверки</span>
+          {% else %}<span class="badge {{ wg_connection.status }}"><i></i>{{ wg_connection.get_status_display }}</span>{% endif %}
+        </div>
+        {% if tunnel.0 != "online" %}
+          <small>Проверьте, включён ли туннель на роутере.</small>
+        {% elif wg_connection.status == "online" %}
+          {% if auto_http %}
+            {% if wg_connection.wg_https_paused %}
+              <small>WireGuard шифрует трафик. Автопроверка HTTPS остановлена после {{ wg_connection.HTTPS_MISS_LIMIT }} попыток. Ничего менять не нужно.</small>
+            {% else %}
+              <small>WireGuard шифрует трафик. Панель сама перейдёт на HTTPS, если проверка пройдёт успешно.</small>
+            {% endif %}
           {% else %}
-            <button class="secondary" name="access" value="inspect">Сверить сертификат</button>
+            <small>Управление работает. Ничего менять не нужно.</small>
           {% endif %}
-        </form>
+        {% else %}
+          <small>{{ wg_connection.diagnostic_message|default:"Панель проверит вход автоматически." }}</small>
+        {% endif %}
+        {% if saved and auto_http and wg_connection.status == "online" %}
+          <form method="post" action="{% url 'connection_check' router.pk wg_connection.pk %}">{% csrf_token %}
+            <input type="hidden" name="check_https" value="1">
+            <button type="submit" class="secondary wide"><svg aria-hidden="true"><use href="#i-reload"/></svg>{% if wg_connection.wg_https_paused %}Проверить HTTPS вручную{% else %}Проверить HTTPS сейчас{% endif %}</button>
+          </form>
+        {% elif saved and not need_domain %}
+          <form method="post">{% csrf_token %}
+            <button class="secondary wide" name="access" value="reuse">Проверить HTTPS</button>
+          </form>
+        {% endif %}
+      </div>
+      <details class="access-options"{% if request.GET.edit == "overview" %} open{% endif %}>
+        <summary><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="grow">Изменить настройки</span><svg aria-hidden="true"><use href="#i-right"/></svg></summary>
+        {% if editors.login %}<a href="?edit=login">Логин и пароль</a>{% endif %}
+        {% if editors.address %}<a href="?edit=address">Адрес и протокол<small>Если нужно указать локальный IP роутера</small></a>{% endif %}
+        {% if editors.name %}<a href="?edit=name">Имя сертификата HTTPS<small>Если роутер требует домен для входа</small></a>{% endif %}
+        {% if editors.certificate %}<a href="?edit=certificate">Сертификат роутера<small>Проверить отпечаток после замены</small></a>{% endif %}
+        <a href="{% url 'wg_rci' router.pk %}">{% if wg_connection.auth_method == "token" %}Токен и порт{% else %}Другой порт или токен{% endif %}</a>
       </details>
-    {% endif %}
-    {% if need_domain or domain_form.errors or replace_login %}
-      {% include "panel/wg_certificate_name.html" %}
-    {% endif %}
-    {% if not replace_login %}
-    <details class="access-help"{% if local_open %} open{% endif %}>
-      <summary>Технические параметры</summary>
-      {% if local_form %}
-        <h3>Адрес и протокол</h3>
-        {% include "panel/ip_access.html" with flat=True %}
-      {% endif %}
-      {% if not need_domain and not domain_form.errors %}
-      {% include "panel/wg_certificate_name.html" %}
-      {% endif %}
-      <a class="secondary wide" href="{% url 'wg_rci' router.pk %}">Другой порт, домен или токен</a>
-    </details>
-    {% endif %}
-    {% if wg_connection and not peer.deleting %}
-      {% include "panel/connection_delete.html" with connection=wg_connection %}
     {% endif %}
   </section>
 </div>

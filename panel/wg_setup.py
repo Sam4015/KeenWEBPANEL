@@ -36,7 +36,7 @@ class LocalAccess(forms.Form):
     """Offer server-defined destinations only. A posted value is never a URL to dial."""
     wg_address = forms.ChoiceField(label="Адрес управления", required=False)
     wg_lan = forms.ChoiceField(required=False)
-    wg_http = forms.BooleanField(label="Разрешаю HTTP для RCI только внутри WireGuard", required=False)
+    wg_http = forms.BooleanField(label="Разрешить HTTP только внутри WireGuard", required=False)
 
     def __init__(self, *args, peer=None, **kwargs):
         super().__init__(*args, **kwargs)

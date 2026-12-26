@@ -188,7 +188,17 @@ dialog .form-card { margin:14px 0 }
 .router-delete-footer { margin-top:var(--gap); text-align:center }
 .access-card { display:grid; gap:16px }
 .access-card code { display:block; font-size:13px; overflow-wrap:anywhere; margin:6px 0 12px }
-.access-card .access-help .secondary { width:100% }
+.access-state { display:grid; gap:10px; padding:16px; background:var(--tint); border-radius:14px }
+.access-state strong { gap:6px; font-size:14px }
+.access-state svg,.access-options summary svg { color:var(--blue) }
+.access-state small,.access-card .form-card small { font-size:14px; margin:0 }
+.access-state form { margin-top:4px }
+.access-options { border-top:1px solid var(--line); padding-top:4px }
+.access-options summary,.access-options a { display:flex; gap:10px; align-items:center; min-height:46px; list-style:none }
+.access-options a { display:block; border-top:1px solid var(--line); padding:12px 0 }
+.access-options a:hover { text-decoration:underline }
+.access-options summary svg:last-child { margin:0 }
+.access-options:not([open]) { margin-bottom:-6px }
 .access-card .access-help { border-top:1px solid var(--line); padding-top:14px }
 .removal-note { font-size:13px; color:var(--muted) }
 .client-row .removal-note { grid-column:1/-1 }
@@ -360,8 +370,6 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 .channel>summary:has([data-live-tunnel]) .grow small { white-space:normal }
 [data-live="rules"] { font-size:13px }
 
-.local-access { margin:12px 0 }
-.local-access summary { color:var(--blue); cursor:pointer }
 .local-access [data-ip-choices] { display:grid; gap:9px; margin:12px 0; grid-template-columns:minmax(0,1fr) }
 .local-access [data-ip-choices] select { width:100%; min-width:0 }
 .local-access [data-ip-choices] .app-toggle { display:flex; margin:0; padding:10px 12px; font-size:14px; font-weight:500; line-height:1.4 }
@@ -398,5 +406,4 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 .wg-progress>div:first-child strong { color:var(--green) }
 .wg-rule-result { overflow-wrap:anywhere; line-height:1.45 }
 .wg-rule-result:empty { display:none }
-.access-help h3 { margin:16px 0 6px; font-size:16px }
-.access-help .form-card { padding:0; border:0; box-shadow:none; background:none }
+.access-card .form-card { padding:0; border:0; box-shadow:none; background:none }

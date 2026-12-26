@@ -150,7 +150,10 @@ class ShortcutTests(TransactionTestCase):
         self.peer.save()
         app = self.add_shortcut(auto="on")
         self.open(app)
-        page = self.client.get(self.base + "rci/", secure=True)
+        page = self.client.get(self.base + "access/", secure=True)
+        self.assertContains(page, 'href="?edit=address"')
+        page = self.client.get(self.base + "access/?edit=address", secure=True)
+        self.assertContains(page, 'name="binding"')
         data = {"binding": page.context["local_binding"], "access": "local", "wg_address": "tls-192.168.1.1"}
         self.assertTrue(data["binding"])
         with tls_router(require_sni=True) as server:

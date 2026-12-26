@@ -1,9 +1,6 @@
-{% if not flat %}<details class="local-access"{% if local_open %} open{% endif %}>
-  <summary>Подключение по IP без домена</summary>{% endif %}
-  <form method="post" action="{% url 'wg_access' router.pk %}" class="form-card">{% csrf_token %}
-    <input type="hidden" name="binding" value="{{ local_binding }}">
-    {% include "panel/ip_choices.html" with choices=local_form %}
-    <button class="primary wide" name="access" value="local">Проверить и подключить по IP</button>
-    <small>Проверим сохранённый вход. Если роутер не ответит, прежние настройки сохранятся.</small>
-  </form>
-{% if not flat %}</details>{% endif %}
+<form method="post" class="form-card local-access">{% csrf_token %}
+  <input type="hidden" name="binding" value="{{ local_binding }}">
+  {% include "panel/ip_choices.html" with choices=local_form %}
+  <button class="primary wide" name="access" value="local">Проверить и сохранить</button>
+  <small>Если роутер не ответит, прежние настройки сохранятся.</small>
+</form>

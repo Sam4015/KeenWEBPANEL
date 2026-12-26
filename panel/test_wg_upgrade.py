@@ -70,6 +70,46 @@ class UpgradeTests(TestCase):
             checked_at=timezone.now() - timedelta(minutes=181))
         self.path = f"/routers/{router.pk}/wg/access/"
 
+    def test_access_overview_after_pause_is_read_only_until_manual_check(self):
+        previous = timezone.now()
+        Connection.objects.update(wg_https_misses=3, wg_https_last_try=previous)
+        with patch("panel.wg_transport.device_socket") as dial:
+            page = self.client.get(self.path, secure=True)
+            self.assertContains(page, 'Проверить HTTPS вручную', count=1)
+            self.assertContains(page, 'Изменить настройки', count=1)
+            for hidden in ('id="id_wg_password"', 'name="binding"', 'name="hostname"', 'Удалить доступ RCI'):
+                self.assertNotContains(page, hidden)
+            for editor, field in (("address", "binding"), ("login", "wg_password"), ("name", "hostname")):
+                page = self.client.get(self.path + "?edit=" + editor, secure=True)
+                self.assertContains(page, f'id="id_{field}"' if editor == "login" else f'name="{field}"')
+                self.assertNotContains(page, 'name="check_https"')
+                self.assertNotContains(page, self.c.password)
+            dial.assert_not_called()
+        self.c.refresh_from_db()
+        self.assertEqual((self.c.wg_https_misses, self.c.wg_https_last_try), (3, previous))
+
+    def test_access_shows_only_relevant_repair_and_guards_unavailable_editors(self):
+        from .management.commands.check_status import WG_LOGIN_REFUSED
+        Connection.objects.update(status="offline", diagnostic_message=WG_LOGIN_REFUSED)
+        page = self.client.get(self.path, secure=True)
+        self.assertContains(page, 'id="id_wg_password"')
+        self.assertNotContains(page, 'name="check_https"')
+        pin = "b" * 64
+        Connection.objects.update(status="online", diagnostic_message="", endpoint=auto_endpoint(self.peer),
+                                  wg_tls_pin=pin)
+        for query in ("", "?edit=name", "?edit=address"):
+            page = self.client.get(self.path + query, secure=True)
+            self.assertContains(page, 'HTTPS через WireGuard')
+            self.assertNotContains(page, pin)
+            self.assertNotContains(page, 'name="check_https"')
+            self.assertNotContains(page, 'name="hostname"')
+            self.assertNotContains(page, 'name="binding"')
+        Connection.objects.update(status="offline", diagnostic_message="Сертификат HTTPS изменился")
+        page = self.client.get(self.path, secure=True)
+        self.assertContains(page, pin)
+        self.assertContains(page, 'value="inspect"')
+        self.assertNotContains(page, 'id="id_wg_password"')
+
     def test_strict_sni_after_first_http_login(self):
         self.c.endpoint = auto_endpoint(self.peer)
         self.c.wg_tls_pin = "pending"

@@ -5,7 +5,6 @@
   {% if request.resolver_match.kwargs.pk %}<a class="back-link" href="{% url 'router' request.resolver_match.kwargs.pk %}">← К карточке клиента</a>
   {% elif request.resolver_match.url_name == 'panels_edit' %}<a class="back-link" href="{% url 'panels' %}">← Панели</a>
   {% elif not forced %}<a class="back-link" href="{% url 'settings' %}">← Настройки</a>{% endif %}
-  {% if local_form %}{% include "panel/ip_access.html" %}{% endif %}
   <form method="post" class="form-card">{% csrf_token %}<h1>{{ title }}</h1>
     {% if forced %}<p>Для защиты панели задайте новый пароль перед продолжением.</p>{% endif %}
     {% if request.resolver_match.url_name == 'panels_edit' %}<p class="muted">Домены клиентов редактируются в их карточках. Чтобы убрать отдельный домен, очистите его поле и сохраните.</p>{% endif %}
