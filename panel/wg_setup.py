@@ -202,5 +202,5 @@ def guided_access(peer, current):
 def schedule_download(request, router):
     # The redirect loads instructions. Only the creating session may trigger
     # a single automatic POST, and only for the peer just provisioned.
-    if request.POST.get("wg_start") in ("managed", "login", "tunnel"):
+    if request.POST.get("wg_start") in ("managed", "login", "tunnel") or request.POST.get("download_config") == "yes":
         request.session["wg_download"] = [router.pk, router.wg.public]

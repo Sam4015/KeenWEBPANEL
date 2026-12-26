@@ -26,7 +26,7 @@
       </div>
       {% endif %}
       {% if updates %}<a class="update" href="#channels" data-open-updates>Доступно обновление KeeneticOS · Подключения ↓</a>{% endif %}
-      {% if peer and not peer.handshake and not routes and peer.enabled %}
+      {% if show_import %}
         <div class="get-started">
           <div data-before-join><strong>Подключите роутер к WireGuard</strong>
             <ol class="wg-steps">
@@ -40,7 +40,8 @@
           {% include "panel/download.html" with fallback=True %}
           <small>Если файл не скачался, нажмите кнопку выше. Храните его как пароль. Карточку можно закрыть.</small>
         </div>
-      {% elif routes %}
+      {% endif %}
+      {% if routes %}
       <div class="split">
         {% for route in routes %}
         <div data-route="{{ forloop.counter0 }}"{% if not forloop.first %} hidden{% endif %}>
@@ -54,37 +55,42 @@
         </select><svg><use href="#i-down"/></svg></label>
         {% else %}<span class="route-label">{{ routes.0.label }}</span>{% endif %}
       </div>
-      {% elif live.step == "checking" or live.step == "retry" %}
-        {% include "panel/wg_progress.html" %}
-        {% if guide and not guide.tried_http %}{% include "panel/wg_guide.html" with on_card=True %}{% endif %}
-      {% elif live.step == "disconnected" %}
-        <div class="wg-guide">Проверьте, включён ли туннель WireGuard на роутере.</div>
-      {% elif guide %}
-        {% include "panel/wg_guide.html" with on_card=True %}
-      {% elif peer and wg_connection.status == "offline" %}
-        <div class="wg-guide">
-          <strong>Туннель подключён, управление недоступно</strong>
-          <small>{{ wg_connection.diagnostic_message }}</small>
-        </div>
-        {% if live.step == "token" %}
-          <a class="primary wide" href="{% url 'wg_rci' router.pk %}">Проверить токен</a>
-        {% elif live.step == "rights" or live.step == "denied" %}
-          <details class="wg-guide"><summary>Что проверить на роутере</summary>
-            Проверьте права пользователя на управление и доступ с адреса хаба на интерфейсе WireGuard. Не открывайте HTTP всему интернету.
-          </details>
-        {% else %}
-          <a class="primary wide" href="{% url 'wg_access' router.pk %}">{% if live.step == "password" %}Проверить логин и пароль{% elif live.step == "certificate" %}Проверить сертификат{% elif wg_connection.endpoint|slice:":7" == "http://" %}Перейти на HTTPS{% else %}Проверить настройки доступа{% endif %}</a>
+        {% if setup_wg and wg_connection.wg_setup_started and peer.handshake %}
+          {% include "panel/wg_progress.html" %}
         {% endif %}
-      {% elif peer and wg_connection.status == "online" and not proxy_ready %}
-        <div class="wg-guide">Управление работает. Для открытия веб-интерфейса настройте HTTPS-прокси на сервере панели.</div>
-      {% elif peer and wg_connection.wg_tls_pin == "pending" %}
-        <a class="primary wide" href="{% url 'wg_access' router.pk %}">Проверить настройки доступа</a>
-      {% elif peer and wg_connection %}
-        <a class="primary wide" href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить Keenetic</a>
-      {% elif peer %}
-        <a class="primary wide" href="{% url 'wg_access' router.pk %}">Подключить управление</a>
-      {% else %}
-        <a class="primary wide" href="#channels">Настроить доступ</a>
+      {% elif not show_import %}
+        {% if live.step == "checking" or live.step == "retry" %}
+          {% include "panel/wg_progress.html" %}
+          {% if guide and not guide.tried_http %}{% include "panel/wg_guide.html" with on_card=True %}{% endif %}
+        {% elif live.step == "disconnected" %}
+          <div class="wg-guide">Проверьте, включён ли туннель WireGuard на роутере.</div>
+        {% elif guide %}
+          {% include "panel/wg_guide.html" with on_card=True %}
+        {% elif peer and wg_connection.status == "offline" %}
+          <div class="wg-guide">
+            <strong>Туннель подключён, управление недоступно</strong>
+            <small>{{ wg_connection.diagnostic_message }}</small>
+          </div>
+          {% if live.step == "token" %}
+            <a class="primary wide" href="{% url 'wg_rci' router.pk %}">Проверить токен</a>
+          {% elif live.step == "rights" or live.step == "denied" %}
+            <details class="wg-guide"><summary>Что проверить на роутере</summary>
+              Проверьте права пользователя на управление и доступ с адреса хаба на интерфейсе WireGuard. Не открывайте HTTP всему интернету.
+            </details>
+          {% else %}
+            <a class="primary wide" href="{% url 'wg_access' router.pk %}">{% if live.step == "password" %}Проверить логин и пароль{% elif live.step == "certificate" %}Проверить сертификат{% elif wg_connection.endpoint|slice:":7" == "http://" %}Перейти на HTTPS{% else %}Проверить настройки доступа{% endif %}</a>
+          {% endif %}
+        {% elif peer and wg_connection.status == "online" and not proxy_ready %}
+          <div class="wg-guide">Управление работает. Для открытия веб-интерфейса настройте HTTPS-прокси на сервере панели.</div>
+        {% elif peer and wg_connection.wg_tls_pin == "pending" %}
+          <a class="primary wide" href="{% url 'wg_access' router.pk %}">Проверить настройки доступа</a>
+        {% elif peer and wg_connection %}
+          <a class="primary wide" href="{% url 'wg_app_add' router.pk %}?preset=keenetic">Добавить Keenetic</a>
+        {% elif peer %}
+          <a class="primary wide" href="{% url 'wg_access' router.pk %}">Подключить управление</a>
+        {% else %}
+          <a class="primary wide" href="#channels">Настроить доступ</a>
+        {% endif %}
       {% endif %}
       {% if wg_connection.status == "online" %}
         <small class="centered">Управление · {% if wg_connection.endpoint|slice:":5" == "https" %}HTTPS{% else %}HTTP{% endif %} через WireGuard · IP туннеля {{ peer.ip }}{% if routes.0.app.login_mode == "router_auto" %} · Автовход включён{% elif routes.0.app %} · Вход вручную{% endif %}</small>
@@ -124,7 +130,7 @@
         <p>{{ client_title }}</p>
         <div class="actions">
           {% if wg_available and not peer %}
-          <details class="create-vpn"><summary><svg><use href="#i-lock"/></svg> WireGuard</summary>
+          <details class="create-vpn" open><summary><svg><use href="#i-lock"/></svg> WireGuard</summary>
             {% include "panel/wg_setup.html" %}
           </details>
           {% endif %}

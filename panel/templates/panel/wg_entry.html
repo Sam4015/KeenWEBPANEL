@@ -32,7 +32,7 @@
       </label>
       {{ choices.errors }}
     </fieldset>
+    {% if new_client %}<button type="button" class="text-btn" data-to-https>Другой способ · HTTPS без WireGuard</button>{% endif %}
   </details>
   <button type="submit" class="primary wide" name="wg_start" value="managed" data-allow-rules>Создать и скачать конфиг <svg aria-hidden="true"><use href="#i-down"/></svg></button>
-  {% if new_client %}<button type="button" class="text-btn" data-to-https>Другой способ · HTTPS без WireGuard</button>{% endif %}
 </fieldset>

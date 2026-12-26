@@ -239,6 +239,9 @@ def router_detail(request, pk):
     info["proxy_ready"] = wg_views.proxy_enabled()
     info["setup_wg"] = request.GET.get("setup") == "wg"
     if info["peer"]:
+        info["show_import"] = (info["peer"].enabled and not info["peer"].handshake
+                               and (info["setup_wg"] or not info["routes"]))
+        info["quick_apps"] = wg_views.quick_apps(info["peer"])
         info["guide"] = wg_setup.guided_access(info["peer"], info["wg_connection"])
         if info["setup_wg"] and request.session.get("wg_download") == [router.pk, info["peer"].public]:
             del request.session["wg_download"]

@@ -16,7 +16,7 @@
     {% endif %}
     {% if not peer.handshake %}<p class="muted" data-before-join>{% if wg_network %}Перед импортом проверьте, что {{ wg_network }} не пересекается с локальными сетями и другими VPN роутера. {% endif %}Импортируйте файл в WireGuard на Keenetic и включите соединение. Храните файл как пароль.</p>{% endif %}
     <div class="wg-actions">
-      {% if peer.handshake or routes or not peer.enabled %}{% include "panel/download.html" %}{% endif %}
+      {% if not show_import %}{% include "panel/download.html" %}{% endif %}
       <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>
       <a class="secondary button-link" href="{% url 'wg_access' router.pk %}">{% if wg_connection.status == "offline" and wg_connection.endpoint|slice:":7" == "http://" %}Перейти на HTTPS{% else %}Доступ к роутеру{% endif %}</a>
       {% if wg_connection %}{% include "panel/connection_delete.html" with connection=wg_connection %}{% endif %}

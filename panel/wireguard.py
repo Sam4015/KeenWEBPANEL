@@ -73,14 +73,15 @@ def endpoint(ip=None):
     return f"{host}:{settings.WG_PORT + (slot(ip) if ip else 0)}"
 
 
-def application_lan(peer):
+def application_lan(peer, *, confirmed_only=False):
     """Home address from this peer's authenticated RCI snapshot, never a form field."""
     if not settings.WG_LAN_SLOTS:
         return ""
     slot(peer.ip)
+    fallback = "" if confirmed_only else settings.WG_LAN_IP
     rci = getattr(peer, "rci", None)
     if not rci or rci.router_id != peer.router_id:
-        return settings.WG_LAN_IP
+        return fallback
     addresses = set()
     for item in rci.interfaces_data or []:
         if not isinstance(item, dict):
@@ -104,7 +105,7 @@ def application_lan(peer):
         addresses.add(str(ip))
     if len(addresses) > 1:
         return ""
-    return next(iter(addresses), settings.WG_LAN_IP)
+    return next(iter(addresses), fallback)
 
 
 def reconcile(peers):

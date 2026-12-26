@@ -1,10 +1,11 @@
 <form method="post" class="wg-setup" action="{% if peer %}{% url 'wg_action' router.pk 'reuse-rci' %}{% else %}{% url 'wg_action' router.pk 'create' %}{% endif %}">
   {% csrf_token %}
   {% if rci_sources %}
-    {% if peer and rci_sources|length == 1 %}
-      <input type="hidden" name="rci_source" value="{{ rci_sources.0.value }}">
-      <strong>Подключить управление</strong>
-      <p>Использовать данные входа от <b>{{ rci_sources.0.host }}</b>?</p>
+    {% if not peer %}<input type="hidden" name="download_config" value="yes">{% endif %}
+    {% if rci_sources|length == 1 %}
+      {% if peer %}<input type="hidden" name="rci_source" value="{{ rci_sources.0.value }}">{% endif %}
+      <strong>Сохранённый вход</strong>
+      <p>{{ rci_sources.0.host }}</p>
     {% else %}
       <label>Сохранённый вход в Keenetic
         <select name="rci_source"{% if peer %} required{% endif %} autocomplete="off">
@@ -13,9 +14,14 @@
         </select>
       </label>
     {% endif %}
-    <small>Панель скопирует выбранные данные один раз. Подключение пойдёт через туннель с проверкой сертификата роутера.</small>
+    <small>Панель проверит сертификат через WireGuard. Пароль или токен останется на сервере панели и не попадёт в конфиг.</small>
     {% if not peer.firewall_enabled and not peer.permits.exists %}{% include "panel/rule_consent.html" %}{% endif %}
-    <button class="primary wide">{% if peer %}Использовать сохранённый вход{% else %}Создать WireGuard{% endif %}</button>
+    {% if not peer and rci_sources|length == 1 %}
+      <button class="primary wide" name="rci_source" value="{{ rci_sources.0.value }}">Использовать вход и скачать конфиг</button>
+      <button class="text-btn wide" name="wg_start" value="tunnel">Только туннель без входа</button>
+    {% else %}
+      <button class="primary wide">{% if peer %}Использовать сохранённый вход{% else %}Создать и скачать конфиг{% endif %}</button>
+    {% endif %}
   {% elif not peer %}
     {% include "panel/wg_entry.html" with login=wg_existing_login choices=wg_existing_form %}
   {% endif %}

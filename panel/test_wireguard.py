@@ -210,6 +210,23 @@ class PeerTests(TestCase):
         self.assertFalse(peer.permits.exists())
         self.assertFalse(peer.apps.exists())
 
+    def test_saved_login_download_once_alongside_original_route(self):
+        self.router.connections.create(name="Office", method="direct", endpoint="https://office.example.org",
+                                       username="owner", password="old")
+        page = self.client.get(self.path, secure=True)
+        self.assertContains(page, "Использовать вход и скачать конфиг")
+        self.assertContains(page, 'name="download_config"')
+        result = self.client.post(self.path + "wg/create/", {
+            "rci_source": page.context["rci_sources"][0]["value"], "download_config": "yes"
+        }, secure=True)
+        card = self.client.get(result.url, secure=True)
+        self.assertContains(card, "data-download-now", count=1)
+        self.assertContains(card, "data-wg-download", count=1)
+        self.assertContains(card, self.router.wg_filename)
+        self.assertContains(card, 'href="https://office.example.org/"')
+        self.assertNotContains(self.client.get(result.url, secure=True), "data-download-now")
+        self.assertFalse(WireGuardPeer.objects.get().firewall_enabled)
+
     def test_reuse_rejects_stale_credentials_wrong_router_and_rekey(self):
         source = self.router.connections.create(name="Home", method="direct", endpoint="https://home.example.org",
                                                 username="user", password="old")

@@ -15,6 +15,7 @@ from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.http import content_disposition_header
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
@@ -167,7 +168,7 @@ def action(request, pk, operation):
                 peer = get_object_or_404(WireGuardPeer, router=router)
                 wg_setup.configure(peer, request.POST["rci_source"], request.POST.get("allow_rules") == "yes")
                 pending(peer)
-            messages.success(request, "Данные HTTPS RCI сохранены. Фоновая проверка обычно занимает до двух минут.")
+            messages.success(request, "Данные сохранены. Панель проверит вход через WireGuard автоматически.")
             return redirect("router", pk=pk)
         if operation == "create":
             login, local = wg_setup.creation_forms(request.POST)
@@ -175,8 +176,7 @@ def action(request, pk, operation):
                 raise HubError("Проверьте логин, пароль и разрешение на использование HTTP.")
             synchronize(router, operation, **wg_setup.creation_options(request.POST, login=login, local=local))
             wg_setup.schedule_download(request, router)
-            messages.success(request, "WireGuard создан. Скачайте конфигурацию и импортируйте её на роутер.")
-            return redirect(reverse("router", args=[pk]) + "?setup=wg#channels")
+            return redirect(reverse("router", args=[pk]) + "?setup=wg")
         elif operation in {"download", "refresh"}:
             public = synchronize()
             if operation == "refresh":
@@ -607,6 +607,34 @@ class RouterShortcutForm(forms.ModelForm):
         return data
 
 
+APP_PRESETS = {"awg": ("AWG Manager", 2222), "hydra": ("HydraRoute", 2000)}
+
+
+def quick_apps(peer):
+    """Offer only explicit, password-free additions to a managed, working tunnel."""
+    if peer.deleting or not peer.firewall_enabled or peer.tunnel[0] != "online" or not proxy_enabled():
+        return []
+    endpoint = router_endpoint(peer)
+    if not endpoint or peer.rci.status != "online" or (endpoint.scheme == "http" and not peer.firewall_http):
+        return []
+    try:
+        lan = application_lan(peer, confirmed_only=True)
+    except HubError:
+        return []
+    if settings.WG_LAN_SLOTS and not lan:
+        return []
+    apps = list(peer.apps.all())
+    choices = []
+    for kind, (name, port) in APP_PRESETS.items():
+        if any(app.icon_kind == kind or (app.lan_ip == lan and app.port == port) for app in apps):
+            continue
+        # A stale card cannot add an app to a replacement peer or changed Home IP.
+        binding = (peer.router_id, peer.pk, peer.public, peer.ip, peer.rci.pk, kind, lan, port)
+        choices.append(dict(kind=kind, name=name, port=port, lan_ip=lan, host=lan or peer.ip,
+                            token=salted_hmac("wg-quick-app", repr(binding), algorithm="sha256").hexdigest()))
+    return choices
+
+
 class AppForm(forms.ModelForm):
     lan_ip = forms.ChoiceField(label="Адрес приложения", required=False)
     port = forms.IntegerField(
@@ -657,8 +685,8 @@ class AppForm(forms.ModelForm):
         self.stale_address = bool(self.instance.lan_ip and self.instance.lan_ip != self.lan)
         if self.stale_address:
             self.initial["lan_ip"] = self.lan
-        if self.instance._state.adding and preset in ("awg", "hydra"):
-            name, port = ("AWG Manager", 2222) if preset == "awg" else ("HydraRoute", 2000)
+        if self.instance._state.adding and preset in APP_PRESETS:
+            name, port = APP_PRESETS[preset]
             self.initial.update(name=name, port=port, scheme="http", lan_ip=self.lan)
         if self.is_bound and "lan_ip" not in self.data:
             self.data = self.data.copy()
@@ -673,7 +701,8 @@ class AppForm(forms.ModelForm):
             )
         self.port_defaults = {}
         if self.instance._state.adding and preset not in ("awg", "hydra"):
-            self.port_defaults = {"HydraRoute": 2000, "HydraRoute Neo": 2000, "AWG Manager": 2222}
+            self.port_defaults = dict(APP_PRESETS.values())
+            self.port_defaults["HydraRoute Neo"] = APP_PRESETS["hydra"][1]
             self.fields["name"].widget.attrs["list"] = "wg-app-ports"
             self.fields["name"].help_text = "Выберите приложение из списка или введите своё название."
             self.fields["port"].required = False
@@ -743,6 +772,17 @@ def app_edit(request, pk, app_pk=None):
     elif preset not in ("keenetic", "awg", "hydra", "custom"):
         preset = "custom" if request.method == "POST" else ""
     post = request.POST if request.method == "POST" else None
+    quick = post is not None and "quick_app" in post
+    if quick:
+        if app_pk or link or preset not in APP_PRESETS:
+            return HttpResponseBadRequest("Выберите приложение в карточке клиента.")
+        choice = next((item for item in quick_apps(peer) if item["kind"] == preset
+                       and constant_time_compare(item["token"], post["quick_app"])), None)
+        if not choice:
+            messages.info(request, "Проверьте список приложений и подключение. Настройки не изменены.")
+            return redirect(reverse("router", args=[pk]) + "#apps")
+        post = dict(name=choice["name"], port=choice["port"], scheme="http",
+                    lan_ip=choice["lan_ip"], login_mode=LocalApp.LoginMode.MANUAL)
     if preset == "keenetic":
         if request.method == "GET" and not app_pk and not link:
             existing = peer.apps.filter(login_mode__in=ROUTER_MODES).first()
@@ -766,6 +806,8 @@ def app_edit(request, pk, app_pk=None):
                 if preset == "keenetic":
                     Connection.objects.filter(wg_peer=peer).update(wg_quick_login=False)
                 apps_changed(request, peer, app.pk, old_lan=old_lan)
+            if quick:
+                return redirect(reverse("router", args=[pk]) + "#apps")
             return redirect("router", pk=pk)
         except IntegrityError:
             form.add_error(None, "Этот адрес уже добавлен. Откройте настройки существующего приложения.")

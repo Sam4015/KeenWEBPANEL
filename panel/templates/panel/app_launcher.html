@@ -1,5 +1,5 @@
-<section class="card apps">
-  <div class="section-title"><h2>Приложения</h2><a href="{% if peer %}{% url 'wg_app_add' router.pk %}{% else %}{% url 'panel_access_add' router.pk %}?kind=extra{% endif %}"><svg><use href="#i-plus"/></svg>Добавить</a></div>
+<section class="card apps" id="apps">
+  <div class="section-title"><h2>Приложения</h2><a href="{% if peer %}{% url 'wg_app_add' router.pk %}{% else %}{% url 'panel_access_add' router.pk %}?kind=extra{% endif %}">{% if quick_apps %}Все варианты{% else %}<svg><use href="#i-plus"/></svg>Добавить{% endif %}</a></div>
   <small data-health-notice hidden>Не удалось обновить статусы. Показаны последние данные.</small>
   {% for app in apps %}
     <div class="app-item">
@@ -19,5 +19,19 @@
       <a class="square" href="{% url 'panel_access_edit' router.pk link.pk %}" aria-label="Изменить {{ link.name }}"><svg><use href="#i-edit"/></svg></a>
     </div>
   {% endfor %}
-  {% if not apps and not extra_links %}<p class="muted">Здесь можно добавить {% if peer %}AWG Manager, HydraRoute или {% endif %}ссылку на веб-панель.</p>{% endif %}
+  {% if quick_apps %}
+    <div class="quick-apps">
+      {% for option in quick_apps %}
+        <form method="post" action="{% url 'wg_app_add' router.pk %}?preset={{ option.kind }}">
+          {% csrf_token %}
+          <button type="submit" class="row wide" name="quick_app" value="{{ option.token }}" aria-label="Добавить {{ option.name }} через WireGuard, порт {{ option.port }}">
+            {% include "panel/app_icon.html" with kind=option.kind %}
+            <span class="grow">{{ option.name }}<small>HTTP · {{ option.host }}:{{ option.port }}</small></span>
+            <span class="secondary"><svg><use href="#i-plus"/></svg>Добавить</span>
+          </button>
+        </form>
+      {% endfor %}
+      <small>Для уже установленных приложений. Панель настроит доступ через WireGuard. Вход в самом приложении.</small>
+    </div>
+  {% elif not apps and not extra_links %}<p class="muted">Здесь можно добавить {% if peer %}AWG Manager, HydraRoute или {% endif %}ссылку на веб-панель.</p>{% endif %}
 </section>
