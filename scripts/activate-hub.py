@@ -30,6 +30,7 @@ BOOT = ("keen-wg.service", "keen-wg-sync.socket", *TIMER_UNITS)
 # Only install the reviewed helper and units. Do not execute code from the
 # application's working directory with administrator privileges.
 FILES = {
+    "keen-wg-onboard.service": "bcd3d596af5090b35e75d8e33b3d34e863e09cd59449e4009afabf7f483a4d35",
     "hub.py": "9df9606a28a86f8a3f3086038c7e329285fbfd0658d140024705c9570cd6a0aa",
     "keen-wg-check.service": "fd1c8b90338d50e2bbbc8c26cb792734b74e4ad21d745fec4c5df611b507f45a",
     "keen-wg-check.timer": "f8c1584aef10d7ccadcc00fabbb538cf9e72a2432e093f2ae465467365209b6c",
@@ -114,7 +115,7 @@ def units(files, user, group, env, app, venv):
         if name == "keen-wg-sync.socket":
             template = template.replace("SocketGroup=keenetic-webpanel\nSocketMode=0660",
                                         f"SocketUser={user}\nSocketGroup=root\nSocketMode=0600")
-        if name in ("keen-wg-refresh.service", "keen-wg-check.service", PROXY):
+        if name in ("keen-wg-onboard.service", "keen-wg-refresh.service", "keen-wg-check.service", PROXY):
             template = (template.replace("User=keenetic-webpanel", f"User={user}" + (f"\nGroup={group}" if group else ""))
                         .replace("/opt/keenetic-webpanel/.venv", str(venv))
                         .replace("/opt/keenetic-webpanel", str(app))
@@ -195,8 +196,8 @@ class Activation:
         if self.restart:
             run("systemctl", "stop", PANEL, check=False)
         if self.loaded:
-            run("systemctl", "disable", *BOOT, check=False)
-            run("systemctl", "stop", *TIMER_UNITS, "keen-wg-refresh.service",
+            run("systemctl", "disable", "keen-wg-onboard.service", *BOOT, check=False)
+            run("systemctl", "stop", *TIMER_UNITS, "keen-wg-onboard.service", "keen-wg-refresh.service",
                 "keen-wg-check.service", "keen-wg-sync.socket", "keen-wg.service", check=False)
         if self.ufw_port:
             run("ufw", "--force", "delete", "allow", self.ufw_port, check=False)
@@ -405,6 +406,7 @@ def activate(args):
         return activate_apps(args, app, user, group, env, venv)
     require(not any((args.lan_slots, args.cert_name, args.move_peers, args.lan_ip)), "Укажите --apps-domain.")
     source = old_database(app, Path(env)) if args.migrate_root else None
+    require((app / "panel/management/commands/wg_onboard.py").is_file(), "Сначала обновите панель.")
     files = installed_files(app)
     services = list(units(files, user, group, env, app, venv))
     dropin = UNIT_DIR / (PANEL + ".d") / "50-keen-wg.conf"
@@ -466,10 +468,10 @@ def activate(args):
         pid = prop("MainPID")
         require(f"WG_ENDPOINT={args.host}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"),
                 "Панель не получила настройки хаба.")
-        run("systemctl", "enable", *BOOT)
+        run("systemctl", "enable", *BOOT, "keen-wg-onboard.service")
         require(Path(f"/proc/{pid}").stat().st_uid == pwd.getpwnam(user).pw_uid,
                 "Не удалось подтвердить смену пользователя панели.")
-        run("systemctl", "start", *TIMER_UNITS, *state.timers)
+        run("systemctl", "start", *TIMER_UNITS, *state.timers, "keen-wg-onboard.service")
     except BaseException:
         state.rollback()
         raise

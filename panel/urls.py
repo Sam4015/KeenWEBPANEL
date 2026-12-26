@@ -215,6 +215,7 @@ def router_detail(request, pk):
             info["rci_destination"] = f"{destination}:{url.port}"
         except ValueError:
             info["rci_destination"] = "проверьте порт"
+    info["proxy_ready"] = wg_views.proxy_enabled()
     info["setup_wg"] = request.GET.get("setup") == "wg"
     if info["peer"]:
         info["guide"] = wg_setup.guided_access(info["peer"], info["wg_connection"])
@@ -339,6 +340,17 @@ def panel_access_delete(request, pk, panel_pk):
 @sensitive_post_parameters("wg_password", "password")
 def router_add(request):
     if request.method == "GET":
+        if request.GET.get("capacity") and settings.WG_ENDPOINT:
+            try:
+                info = wireguard.capacity()
+                hint = "" if info["free"] else "Свободных мест WireGuard нет."
+                if hint and info["minutes"]:
+                    hint += f" Попробуйте через {info['minutes']} мин."
+                elif hint:
+                    hint += " Проверьте резерв в настройках панели."
+            except wireguard.HubError as exc:
+                hint = str(exc)
+            return JsonResponse({"hint": hint})
         return redirect(f"{reverse('routers')}?open=1")
 
     # The object-creation dialog creates a client router and its first RCI
@@ -359,12 +371,26 @@ def router_add(request):
                 "client_create_form": ClientCreateForm(initial={
                     "method": "direct", "name": name.cleaned_data.get("name", "")}, auto_id="new_%s"),
             })
-        router = Router.objects.create(owner=request.user, name=name.cleaned_data["name"])
+        router = Router(owner=request.user, name=name.cleaned_data["name"])
+        # Legacy callers without a setup mode expect a saved, retryable card
+        # on hub failure. The unified dialog creates client and lease atomically.
+        legacy = not request.POST.get("wg_start")
+        if legacy:
+            router.save()
         try:
             wireguard.synchronize(router, "create", **wg_setup.creation_options(request.POST, new_client=True, login=login, local=local))
             wg_setup.schedule_download(request, router)
         except wireguard.HubError as exc:
-            messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
+            if legacy:
+                messages.warning(request, f"Клиент сохранён. {exc} Повторите настройку в карточке.")
+                return redirect(reverse("router", args=[router.pk]) + "?setup=wg")
+            return render(request, "panel/routers.html", {
+                "wg_start": request.POST.get("wg_start"), "client_create_auto_open": True,
+                "wg_setup_error": str(exc), "wg_local_form": local or wg_setup.LocalAccess(auto_id="new_%s"),
+                "wg_login_form": login or wg_setup.RouterLogin(auto_id="new_%s", use_required_attribute=False),
+                "client_create_form": ClientCreateForm(initial={
+                    "method": "direct", "name": name.cleaned_data["name"]}, auto_id="new_%s"),
+            })
         return redirect(reverse("router", args=[router.pk]) + "?setup=wg")
 
     if "endpoint" in request.POST or via == "https":

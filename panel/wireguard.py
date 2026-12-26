@@ -206,7 +206,8 @@ def change(router, operation):
     ProxyGrant.objects.filter(app__peer=peer).delete()
     peer.apps.update(status="unknown", checked_at=None, check_started_at=None, check_message="")
     Connection.objects.filter(wg_peer=peer).update(
-        status="unknown", checked_at=None, diagnostic_message="", firmware_update_available=None)
+        status="unknown", checked_at=None, diagnostic_message="", firmware_update_available=None,
+        wg_setup_started=None, wg_retry_at=None, wg_retries=0)
 
 
 def inventory():
@@ -237,6 +238,9 @@ def synchronize(router=None, operation=None, *, setup=None):
             applied = False
             try:
                 with transaction.atomic():
+                    if operation == "create" and router.pk is None:
+                        # Keep a failed allocation from leaving an empty client.
+                        router.save(force_insert=True)
                     if operation:
                         created = change(router, operation)
                         if operation == "create" and setup:

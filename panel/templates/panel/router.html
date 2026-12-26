@@ -7,7 +7,7 @@
 {% block title %}{{ client_title }}{% endblock %}
 {% block crumb %}Карточка клиента{% endblock %}
 {% block content %}
-<div class="client-page" data-router-card {% if wg_connection %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" data-tunnel-state="{{ live.tunnel }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}">
+<div class="client-page" data-router-card {% if peer %}data-access-revision="{{ live.revision }}" {% endif %}{% if wg_connection %}data-await-access="{{ wg_connection.pk }}" data-access-state="{{ wg_connection.status }}" data-tunnel-state="{{ live.tunnel }}" {% endif %}data-app-status-url="{% url 'wg_app_statuses' router.pk %}">
   <div class="between back-row">
     <a class="back-link" href="{% url 'clients' %}"><svg><use href="#i-back"/></svg>Клиенты</a>
     <button class="square" type="button" data-open-router-rename-dialog aria-label="Изменить название клиента"><svg><use href="#i-edit"/></svg></button>
@@ -37,8 +37,8 @@
             <div class="wg-guide" role="status">Ждём подключения{% if wg_connection %}<small>После подключения панель сама проверит вход в Keenetic.</small>{% endif %}</div>
           </div>
           <p data-after-join hidden>Туннель подключён. {% if not wg_connection %}<a href="{% url 'wg_access' router.pk %}">Подключить управление</a>{% else %}Ждём проверки управления…{% endif %}</p>
-          {% include "panel/download.html" %}
-          <small>Если скачивание не началось, нажмите кнопку выше. Храните файл как пароль.</small>
+          {% include "panel/download.html" with fallback=True %}
+          <small>Если файл не скачался, нажмите кнопку выше. Храните его как пароль. Карточку можно закрыть.</small>
         </div>
       {% elif routes %}
       <div class="split">
@@ -54,19 +54,29 @@
         </select><svg><use href="#i-down"/></svg></label>
         {% else %}<span class="route-label">{{ routes.0.label }}</span>{% endif %}
       </div>
-      {% elif peer and wg_connection.status == "unknown" and live.tunnel == "online" %}
-        <div class="wg-guide" role="status">Туннель подключён. Ждём проверки управления…</div>
+      {% elif live.step == "checking" or live.step == "retry" %}
+        {% include "panel/wg_progress.html" %}
+        {% if guide and not guide.tried_http %}{% include "panel/wg_guide.html" with on_card=True %}{% endif %}
+      {% elif live.step == "disconnected" %}
+        <div class="wg-guide">Проверьте, включён ли туннель WireGuard на роутере.</div>
       {% elif guide %}
         {% include "panel/wg_guide.html" with on_card=True %}
-      {% elif peer and wg_connection.endpoint|slice:":7" == "http://" and wg_connection.status == "offline" %}
-        <a class="primary wide" href="{% url 'wg_access' router.pk %}">Перейти на HTTPS</a>
       {% elif peer and wg_connection.status == "offline" %}
         <div class="wg-guide">
-          {% if live.tunnel == "online" %}<strong>Туннель подключён, управление недоступно</strong>
+          <strong>Туннель подключён, управление недоступно</strong>
           <small>{{ wg_connection.diagnostic_message }}</small>
-          {% else %}Проверьте, включён ли WireGuard на роутере.{% endif %}
         </div>
-        <a class="primary wide" href="{% url 'wg_access' router.pk %}">{% if '401' in wg_connection.diagnostic_message %}Проверить логин и пароль{% else %}Проверить настройки доступа{% endif %}</a>
+        {% if live.step == "token" %}
+          <a class="primary wide" href="{% url 'wg_rci' router.pk %}">Проверить токен</a>
+        {% elif live.step == "rights" or live.step == "denied" %}
+          <details class="wg-guide"><summary>Что проверить на роутере</summary>
+            Проверьте права пользователя на управление и доступ с адреса хаба на интерфейсе WireGuard. Не открывайте HTTP всему интернету.
+          </details>
+        {% else %}
+          <a class="primary wide" href="{% url 'wg_access' router.pk %}">{% if live.step == "password" %}Проверить логин и пароль{% elif live.step == "certificate" %}Проверить сертификат{% elif wg_connection.endpoint|slice:":7" == "http://" %}Перейти на HTTPS{% else %}Проверить настройки доступа{% endif %}</a>
+        {% endif %}
+      {% elif peer and wg_connection.status == "online" and not proxy_ready %}
+        <div class="wg-guide">Управление работает. Для открытия веб-интерфейса настройте HTTPS-прокси на сервере панели.</div>
       {% elif peer and wg_connection.wg_tls_pin == "pending" %}
         <a class="primary wide" href="{% url 'wg_access' router.pk %}">Проверить настройки доступа</a>
       {% elif peer and wg_connection %}
@@ -95,8 +105,13 @@
           <a class="secondary wide" href="?setup=wg" data-wg-assist hidden>Подключить с помощником браузера</a>
         {% endif %}
       {% endif %}
+      {% if wg_connection.status == "online" and peer.firewall_enabled %}
+        <small class="wg-rule-result" data-live="rules">{{ live.fields.rules }}</small>
+      {% endif %}
       <div class="between check-row">
-        {% include "panel/check.html" with origin="router" %}
+        {% if connections|length > 1 or routes or not wg_connection.wg_setup_started and live.step != "password" and live.step != "token" %}
+          {% include "panel/check.html" with origin="router" %}
+        {% endif %}
         <small data-live="checked">{% if peer %}{{ live.fields.checked }}{% elif checked %}Проверено {{ checked.checked_at|date:"d.m H:i" }}{% endif %}</small>
       </div>
       <small class="warning" data-live-partial{% if not partial or guide %} hidden{% endif %}>Часть подключений недоступна</small>
@@ -120,7 +135,7 @@
       </dialog>
       <div class="router-connections-grid">
         {% if peer %}
-        <details class="channel"{% if wg_connection.firmware_update_available %} data-update{% endif %}{% if setup_wg or not wg_connection %} open{% endif %}>
+        <details class="channel"{% if wg_connection.firmware_update_available %} data-update{% endif %}{% if not wg_connection %} open{% endif %}>
           <summary><span class="symbol"><svg><use href="#i-lock"/></svg></span>
             <span class="grow"><strong>WireGuard</strong><small>RCI · <span data-live="rci">{{ live.fields.rci }}</span></small></span>
             <span class="state {{ live.tunnel }}" data-live-tunnel aria-live="polite"><i></i><span>{{ live.tunnel_label }}</span></span>

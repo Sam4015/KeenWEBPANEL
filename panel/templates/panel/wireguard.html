@@ -18,7 +18,7 @@
     <div class="wg-actions">
       {% if peer.handshake or routes or not peer.enabled %}{% include "panel/download.html" %}{% endif %}
       <form method="post" action="{% url 'wg_action' router.pk 'refresh' %}">{% csrf_token %}<button class="secondary">Проверить туннель</button></form>
-      {% if not wg_connection or wg_connection.wg_tls_pin or wg_connection.endpoint|slice:":7" == "http://" %}
+      {% if not wg_connection or wg_connection.auth_method == "digest" or wg_connection.endpoint|slice:":7" == "http://" %}
         <a class="secondary button-link" href="{% url 'wg_access' router.pk %}">{% if wg_connection.status == "offline" and wg_connection.endpoint|slice:":7" == "http://" %}Перейти на HTTPS{% else %}Доступ к роутеру{% endif %}</a>
       {% else %}
         <a class="secondary button-link" href="{% url 'wg_rci' router.pk %}">Изменить доступ</a>
@@ -51,7 +51,7 @@
       {% endif %}
     </dialog>
     </details>
-    <details class="wg-firewall" id="wg-firewall"{% if peer.firewall_enabled or peer.permits.exists %} open{% endif %}>
+    <details class="wg-firewall" id="wg-firewall"{% if not peer.firewall_enabled and peer.permits.exists %} open{% endif %}>
       <summary>Межсетевой экран · {% if peer.firewall_enabled %}автоматически{% elif peer.permits.exists %}ожидается отзыв{% else %}вручную{% endif %}</summary>
       <p class="muted">Разрешать TCP только с адреса хаба через WireGuard к портам всех текущих и новых приложений. Сверка при изменениях и каждые 180 минут. Ручные правила сохраняются.</p>
       {% if peer.wan_guard %}

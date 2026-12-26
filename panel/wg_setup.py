@@ -3,6 +3,7 @@ import hashlib
 from urllib.parse import urlsplit
 
 from django import forms
+from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.debug import sensitive_variables
 
@@ -139,7 +140,7 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None, lo
             profile.update(local.automatic(peer))
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
-        Connection.objects.create(**profile, wg_quick_login=quick_login)
+        Connection.objects.create(**profile, wg_quick_login=quick_login, wg_setup_started=timezone.now())
     elif source_value:
         options = source_options(peer.router.connections.all(), None if creating else peer)
         source = next((c for c, option in options if constant_time_compare(option["value"], source_value)), None)
@@ -149,7 +150,7 @@ def configure(peer, source_value, allow_rules, *, creating=False, login=None, lo
         Connection.objects.create(
             router=peer.router, wg_peer=peer, name=peer.router.name, method=Connection.Method.VPN,
             endpoint=f"https://{url.hostname}:{url.port or 443}", auth_method=source.auth_method,
-            username=source.username, password=source.password,
+            username=source.username, password=source.password, wg_setup_started=timezone.now(),
         )
     if allow_rules and not peer.firewall_enabled:
         if peer.permits.exists():

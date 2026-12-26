@@ -1,5 +1,8 @@
 <div class="wg-guide" data-guide>
-  {% if guide.denied %}
+  {% if guide.sni and guide.tried_http %}
+    <strong>Для HTTPS нужно имя сертификата</strong>
+    <small>Автоматически определить имя не удалось.{% if guide.denied %} Роутер запретил HTTP через туннель.{% endif %}</small>
+  {% elif guide.denied %}
     <strong>Роутер запретил HTTP через туннель</strong>
     <small>Проверьте «Пользователи и доступ» и правила на интерфейсе WireGuard. Не открывайте HTTP из интернета.</small>
   {% elif guide.tried_http %}
@@ -33,7 +36,7 @@
       </form>
     </details>
   {% endif %}
-  {% if not guide.tried_http or on_card %}
+  {% if on_card %}
     <a class="secondary wide" href="{% url 'wg_access' router.pk %}">{% if guide.sni %}Указать имя сертификата{% else %}Другие настройки доступа{% endif %}</a>
   {% endif %}
 </div>

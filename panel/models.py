@@ -221,6 +221,10 @@ class Connection(models.Model):
                                      related_name="rci", on_delete=models.CASCADE)
     # Empty for ordinary profiles, "pending" for first contact, then SHA-256 of the TLS leaf.
     wg_tls_pin = models.CharField(max_length=64, blank=True, editable=False)
+    # Only new automatic profiles participate in fast first-contact checks.
+    wg_setup_started = models.DateTimeField(null=True, editable=False)
+    wg_retry_at = models.DateTimeField(null=True, editable=False)
+    wg_retries = models.PositiveSmallIntegerField(default=0, editable=False)
     wg_https_misses = models.PositiveSmallIntegerField(default=0, editable=False)
     wg_https_last_try = models.DateTimeField(null=True, editable=False)
     # First contact only. Never infer consent from an existing management profile.

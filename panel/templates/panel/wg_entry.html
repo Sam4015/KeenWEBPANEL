@@ -1,11 +1,23 @@
 <fieldset data-wg-intro>
+  {% if wg_setup_error %}<p class="notice warning" role="alert">{{ wg_setup_error }} Клиент не создан.</p>{% endif %}
+  {% if new_client %}<p hidden class="notice warning" data-capacity role="status"></p>{% endif %}
   {{ login.non_field_errors }}
   <fieldset data-wg-credentials>
-    <label for="{{ login.wg_password.id_for_label }}">Пароль роутера</label>
+    <div class="between wg-password-label">
+      <label for="{{ login.wg_password.id_for_label }}">Пароль роутера</label>
+      <button type="button" class="text-btn" data-edit-login aria-expanded="false">Логин · <b data-login-name>{{ login.wg_username.value|default:"admin" }}</b></button>
+    </div>
+    <div data-login-edit{% if not login.wg_username.errors %} hidden{% endif %}>
+      {{ login.wg_username.label_tag }}{{ login.wg_username }}{{ login.wg_username.errors }}
+    </div>
     {{ login.wg_password }}{{ login.wg_password.errors }}
   </fieldset>
-  <details class="wg-more"{% if wg_start == 'tunnel' or wg_start == 'login' or choices.errors or login.wg_username.errors %} open{% endif %}>
-    <summary>Дополнительно <span data-login-summary>· <b data-login-name>{{ login.wg_username.value|default:"admin" }}</b></span></summary>
+  <small data-login-notice><span data-access-summary>Сначала HTTPS. Резервный HTTP — только внутри WireGuard.</span></small>
+  <small data-rule-notice>Разрешим хабу доступ к приложениям и попробуем закрыть внешний HTTP по IPv4. Запрет сохранится после удаления клиента.</small>
+  <small data-login-only hidden>Пароль для автовхода хранится в зашифрованном виде. Правила роутера останутся без изменений.</small>
+  <small data-tunnel-only hidden>Управление можно подключить позже в карточке.</small>
+  <details class="wg-more"{% if wg_start == 'tunnel' or wg_start == 'login' or choices.errors %} open{% endif %}>
+    <summary data-mode-label>Автовход и правила · изменить</summary>
     <label>Режим подключения
       <select data-setup-mode autocomplete="off">
         <option value="managed">Автовход и настройка правил</option>
@@ -14,18 +26,13 @@
       </select>
     </label>
     <fieldset data-wg-manual>
-      {{ login.wg_username.label_tag }}{{ login.wg_username }}{{ login.wg_username.errors }}
       <label class="app-toggle">
         <input type="checkbox" name="wg_http" id="{{ choices.wg_http.id_for_label }}" autocomplete="off"{% if not choices.is_bound or choices.wg_http.value %} checked{% endif %}>
         <span>Разрешить резервный HTTP внутри WireGuard</span>
       </label>
       {{ choices.errors }}
     </fieldset>
-    {% if new_client %}<button type="button" class="text-btn" data-to-https>Другой способ · HTTPS без WireGuard</button>{% endif %}
   </details>
-  <small data-login-notice><span data-access-summary>Сначала проверим HTTPS. Если понадобится HTTP, используем его только в туннеле и перейдём на HTTPS при первой возможности.</span></small>
-  <small data-rule-notice>Настроим автовход и доступ к приложениям. Попробуем закрыть HTTP из интернета по IPv4. Запрет сохранится после удаления клиента.</small>
-  <small data-login-only hidden>Сохраним пароль в зашифрованном виде для автовхода. Правила роутера останутся без изменений.</small>
-  <small data-tunnel-only hidden>Создадим только WireGuard. Управление можно подключить позже в карточке.</small>
   <button type="submit" class="primary wide" name="wg_start" value="managed" data-allow-rules>Создать и скачать конфиг <svg aria-hidden="true"><use href="#i-down"/></svg></button>
+  {% if new_client %}<button type="button" class="text-btn" data-to-https>Другой способ · HTTPS без WireGuard</button>{% endif %}
 </fieldset>

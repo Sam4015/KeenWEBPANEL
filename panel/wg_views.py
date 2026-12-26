@@ -1,4 +1,5 @@
 import hashlib
+from contextlib import nullcontext
 import secrets
 import uuid
 from datetime import timedelta
@@ -20,6 +21,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_GET, require_POST
 
 from . import wg_setup
+from .wg_onboarding import LoginBusy, login_lock
 from .client_summary import live_status
 from .models import Connection, DOMAIN_RE, LocalApp, PanelLink, ProxyGrant, Router, WireGuardPeer, validate_domain
 from .secrets import encrypt_secret
@@ -88,13 +90,14 @@ def serialized(view):
         if not hasattr(router, "wg"):
             return view(request, pk, *args, **kwargs)
         try:
-            with peer_lock(router.wg.ip):
+            login = login_lock(router.wg.pk) if view.__name__ in ("access", "rci") else nullcontext()
+            with login, peer_lock(router.wg.ip):
                 response = view(request, pk, *args, **kwargs)
             peer_id = getattr(request, "wg_rules_peer", None)
             if peer_id:
                 transaction.on_commit(lambda: enqueue(reconcile_apps, peer_id))
             return response
-        except FirewallError as exc:
+        except (FirewallError, LoginBusy) as exc:
             messages.error(request, str(exc))
             return redirect("router", pk=pk)
     return locked
@@ -234,7 +237,7 @@ def access(request, pk):
     action = request.POST.get("access")
     local = action == "local"
     configured_name = current and not current.wg_tls_pin and current.endpoint.startswith("https://")
-    if configured_name and not local:
+    if configured_name and not local and (current.auth_method != "digest" or action not in (None, "password")):
         return redirect("wg_rci", pk=pk)
     saved = bool(current and current.endpoint.startswith("http://") and current.password.startswith("fernet$"))
     pinned = bool(current and valid_pin(current.wg_tls_pin))
@@ -257,6 +260,8 @@ def access(request, pk):
                "pin": current.wg_tls_pin if pinned else ""}
 
     context["configured_name"] = configured_name
+    context["fix_login"] = bool(current and current.diagnostic_message == WG_LOGIN_REFUSED)
+    context["inspect_pin"] = bool(pinned and "Сертификат HTTPS" in current.diagnostic_message)
     context["auto_http"] = saved and urlsplit(current.endpoint).port == 80
     if binding:
         context["local_binding"] = binding
@@ -320,7 +325,9 @@ def access(request, pk):
         else:
             return show()
         profile = wg_setup.auto_profile(peer, credentials)
-        verify = saved or named or local
+        editing = action == "password" and current is not None
+        verify = bool(saved or named or local or (editing and (
+            current.checked_at or peer.handshake or configured_name or pinned)))
         if verify:
             # Always dial the selected peer through its own WireGuard interface. A name selects the ordinary
             # CA-verified HTTPS transport, never an exception to certificate checks.
@@ -328,7 +335,19 @@ def access(request, pk):
                 host = context["domain_form"].cleaned_data["hostname"].lower()
                 profile.update(endpoint=f"https://{host}:443", wg_tls_pin="")
             try:
-                if local:
+                if editing:
+                    if current.wg_tls_pin == "pending":
+                        lan = router_lan(peer, urlsplit(current.endpoint))
+                        if lan:
+                            endpoint, pin = current.endpoint, read_peer_pin(peer, lan)
+                        else:
+                            endpoint, pin = choose_access(peer, wg_auto_lan=current.wg_auto_lan,
+                                                          wg_auto_http=current.wg_auto_http)
+                    else:
+                        endpoint, pin = current.endpoint, current.wg_tls_pin
+                    profile.update(endpoint=endpoint, wg_tls_pin=pin)
+                    peer.firewall_http = endpoint.startswith("http://")
+                elif local:
                     endpoint, pin = context["local_form"].target(peer)
                     if pin:
                         lan = router_lan(peer, urlsplit(endpoint))
@@ -342,7 +361,8 @@ def access(request, pk):
                 elif not named:
                     profile["endpoint"], profile["wg_tls_pin"] = initial_tls(peer)
                 test = Connection(**profile)
-                automatic = local and not context["local_form"].cleaned_data["wg_address"]
+                automatic = ((local and not context["local_form"].cleaned_data["wg_address"])
+                             or (editing and current.wg_tls_pin == "pending"))
                 fields = read_status(test, timeout=3, upgrade=automatic)
                 profile.update(endpoint=test.endpoint, wg_tls_pin=test.wg_tls_pin)
                 ok = test.status == Connection.Status.ONLINE
@@ -401,7 +421,10 @@ def access(request, pk):
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])
             profile.update(status="unknown", checked_at=None, diagnostic_message="",
-                           wg_auto_lan=None, wg_auto_http=not current and request.POST.get("wg_http") == "on")
+                           wg_auto_lan=None, wg_auto_http=not current and request.POST.get("wg_http") == "on",
+                           wg_setup_started=None if verify else timezone.now(), wg_retries=0, wg_retry_at=None)
+            if editing and not verify:
+                profile.update(wg_auto_lan=current.wg_auto_lan, wg_auto_http=current.wg_auto_http)
             if action in ("password", "domain_login"):
                 profile["wg_quick_login"] = False
             if not current or profile["endpoint"] != current.endpoint:
@@ -473,24 +496,53 @@ def rci(request, pk):
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
         host = data["hostname"].lower() if data["scheme"] == "https" else peer.ip
+        current = getattr(peer, "rci", None)
+        endpoint = f'{data["scheme"]}://{host}:{data["port"]}'
+        profile = dict(
+            wg_tls_pin="", wg_quick_login=False, wg_auto_lan=None, wg_auto_http=False,
+            name=peer.router.name, router=peer.router, method=Connection.Method.VPN,
+            auth_method=data["auth_method"], username=data["username"],
+            password="fernet$" + encrypt_secret(data["password"]), endpoint=endpoint,
+            status="unknown", checked_at=None, diagnostic_message="", firmware_update_available=None,
+            wg_setup_started=timezone.now(), wg_retry_at=None, wg_retries=0,
+        )
+        if not current or endpoint != current.endpoint:
+            profile.update(wg_https_misses=0, wg_https_last_try=None)
+        http = data["scheme"] == "http" and data["internal"]
+        verify = bool(current and (current.firmware_at or current.status == "online"))
+        if verify:
+            from .management.commands.check_status import read_status
+            if peer.tunnel[0] != "online":
+                form.add_error(None, "Дождитесь подключения туннеля. Старые настройки сохранены.")
+            else:
+                peer.firewall_http = http
+                candidate = Connection(wg_peer=peer, **profile)
+                fields = read_status(candidate, timeout=3)
+                if candidate.status != "online":
+                    form.add_error(None, candidate.diagnostic_message + " Старые настройки сохранены.")
+                else:
+                    profile.update(fields)
+            if form.errors:
+                return render(request, "panel/form.html", {
+                    "title": "Изменить доступ", "form": form, "router": peer.router, "peer": peer,
+                })
         with transaction.atomic():
-            peer.firewall_http = data["scheme"] == "http" and data["internal"]
-            peer.save(update_fields=["firewall_http"])
-            # New management credentials require fresh consent before browser auto-login.
             shortcuts = peer.apps.filter(login_mode__in=ROUTER_MODES)
+            if verify and shortcuts.exists():
+                address = dict(lan_ip="", scheme=data["scheme"], port=data["port"])
+                if (shortcuts.count() != 1
+                        or peer.apps.exclude(login_mode__in=ROUTER_MODES).filter(**address).exists()):
+                    messages.error(request, "Проверьте адрес и порт ярлыка Keenetic. Старые настройки сохранены.")
+                    return redirect("router", pk=pk)
+                shortcuts.update(**address)
+            peer.firewall_http = http
+            peer.save(update_fields=["firewall_http"])
             if shortcuts.filter(login_mode=LocalApp.LoginMode.ROUTER_AUTO).exists():
                 messages.info(request, "Данные управления обновлены. Включите автовход заново в настройках приложения Keenetic.")
             revoke_shortcuts(peer)
-            Connection.objects.update_or_create(wg_peer=peer, defaults={
-                "wg_tls_pin": "", "wg_quick_login": False, "wg_auto_lan": None, "wg_auto_http": False,
-                "name": peer.router.name, "router": peer.router, "method": Connection.Method.VPN,
-                "auth_method": data["auth_method"], "username": data["username"],
-                "password": "fernet$" + encrypt_secret(data["password"]),
-                "endpoint": f'{data["scheme"]}://{host}:{data["port"]}', "status": "unknown",
-                "checked_at": None, "diagnostic_message": "", "firmware_update_available": None,
-            })
-        pending(peer)
-        messages.success(request, "Настройки RCI сохранены. Для проверки связи нажмите «Проверить сейчас».")
+            Connection.objects.update_or_create(wg_peer=peer, defaults=profile)
+        apps_changed(request, peer)
+        messages.success(request, "Вход подтверждён." if verify else "Настройки сохранены. Проверим вход после подключения туннеля.")
         return redirect("router", pk=pk)
     current = getattr(peer, "rci", None)
     binding = wg_setup.local_binding(peer, current)
@@ -710,7 +762,9 @@ def app_statuses(request, pk=None):
     fields = ("id", "status", "checked_at", "check_message", "check_started_at")
     result = {"apps": [status_data(app) for app in apps.only(*fields)]}
     if pk is not None and hasattr(router, "wg"):
-        connections = list(router.connections.only("router_id", "status", "checked_at", "wg_peer_id", "diagnostic_message"))
+        connections = list(router.connections.only(
+            "router_id", "status", "checked_at", "wg_peer_id", "diagnostic_message",
+            "auth_method", "endpoint", "wg_retry_at", "wg_retries"))
         result["live"] = live_status(router.wg, connections)
     return JsonResponse(result)
 

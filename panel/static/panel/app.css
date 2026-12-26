@@ -374,7 +374,6 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 /* WireGuard onboarding */
 [data-wg-intro] fieldset,[data-https-fields] { min-width:0 }
 [data-wg-intro]>small,[data-vpn-label] { margin-top:8px }
-.wg-more [data-login-summary] { color:var(--blue); overflow-wrap:anywhere; font-weight:400 }
 .wg-more { margin:8px 0 12px; border-block:1px solid var(--line) }
 .wg-more>summary { font-size:14px; font-weight:600 }
 .wg-more[open] { padding-bottom:12px }
@@ -387,3 +386,17 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 .wg-steps { padding-left:20px; margin-block:10px; font-size:14px }
 .wg-steps li { padding:3px }
 .wg-steps li::marker { color:var(--blue); font-weight:700 }
+
+/* First contact and saved access */
+.wg-password-label { margin-top:12px; gap:4px 12px; flex-wrap:wrap }
+.wg-password-label label { margin:0 }
+.wg-password-label button { min-height:40px; min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal }
+[data-login-edit] { margin-bottom:10px }
+[data-to-https] { margin:10px auto 0; display:block; min-height:40px }
+.wg-progress { background:var(--tint); padding:14px; border-radius:14px; display:grid; gap:10px }
+.wg-progress>div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; font-size:14px }
+.wg-progress>div:first-child strong { color:var(--green) }
+.wg-rule-result { overflow-wrap:anywhere; line-height:1.45 }
+.wg-rule-result:empty { display:none }
+.access-help h3 { margin:16px 0 6px; font-size:16px }
+.access-help .form-card { padding:0; border:0; box-shadow:none; background:none }

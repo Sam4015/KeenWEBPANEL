@@ -5,7 +5,9 @@
   <a class="back-link" href="{% url 'router' router.pk %}">← К карточке клиента</a>
   <section class="card access-card">
     <div><small>{{ router.name }} · WireGuard</small><h1>Доступ к роутеру</h1></div>
-    {% if guide %}
+    {% if fix_login and not replace_login %}
+      <p>Проверьте логин и пароль. Сохраним их после подтверждения входа через тот же туннель.</p>
+    {% elif guide %}
       {% include "panel/wg_guide.html" %}
     {% elif replace_login %}
       <p>Панель проверит новые данные через WireGuard перед сохранением.</p>
@@ -30,40 +32,14 @@
       </form>
     {% elif need_domain %}
       <p>Роутер запросил имя сертификата. Укажите его вручную, если автоматическая проверка не помогла.</p>
+    {% elif configured_name or pin %}
+      <p>HTTPS через WireGuard · {{ peer.ip }}</p>
     {% elif not pin %}
       <p>Панель сама подберёт способ входа через WireGuard.</p>
     {% endif %}
-    {% if local_form or domain_form %}
-    <details class="access-help"{% if local_open or domain_form.errors or replace_login or need_domain and not guide %} open{% endif %}>
-      <summary>Ручная настройка доступа</summary>
-      {% if local_form and not replace_login %}
-        {% include "panel/ip_access.html" %}
-      {% endif %}
-      {% if domain_form %}
-        <details{% if need_domain and not local_open or domain_form.errors or replace_login %} open{% endif %}>
-          <summary>Подключить по имени сертификата</summary>
-          <form method="post" class="form-card">{% csrf_token %}
-            {{ domain_form.as_p }}
-            {% if replace_login %}
-              {{ login.as_p }}
-            {% else %}
-              <small>Если Keenetic открыт по HTTPS, скопируйте адрес страницы из браузера и вставьте сюда. Останется только имя роутера.</small>
-              {% if local_router %}
-                <small>Если вы в сети этого клиента и уже вошли на http://{{ local_router }}, откройте данные сертификата и вставьте сюда весь ответ.</small>
-                <a class="secondary wide" href="http://{{ local_router }}/rci/show/acme" target="_blank" rel="noopener noreferrer">Открыть данные сертификата <svg aria-hidden="true"><use href="#i-open"/></svg></a>
-              {% endif %}
-              <small>Можно также выполнить <b>show acme</b> в консоли роутера на странице <b>/a</b> и вставить ответ целиком.</small>
-            {% endif %}
-            <button class="primary wide" name="access" value="{% if replace_login %}domain_login{% else %}domain{% endif %}">Проверить и сохранить</button>
-          </form>
-        </details>
-      {% endif %}
-      <a class="access-help" href="{% url 'wg_rci' router.pk %}">Другой порт или токен</a>
-    </details>
-    {% endif %}
-    {% if not replace_login and not configured_name %}
-    {% if saved or need_domain or guide %}
-      <details{% if login.errors %} open{% endif %}><summary>Ввести другие данные для входа по IP</summary>
+    {% if not replace_login %}
+    {% if wg_connection and not fix_login %}
+      <details{% if login.errors %} open{% endif %}><summary>Изменить логин и пароль</summary>
     {% endif %}
     <form method="post" class="form-card">{% csrf_token %}
       {% if not wg_connection %}
@@ -78,12 +54,12 @@
       {% else %}
         {{ login.as_p }}
       {% endif %}
-      <button class="primary wide" name="access" value="password">{% if pin %}Обновить данные входа{% else %}Подключить управление{% endif %}</button>
+      <button class="primary wide" name="access" value="password">{% if wg_connection %}Проверить и сохранить{% else %}Подключить управление{% endif %}</button>
     </form>
-    {% if saved or need_domain or guide %}</details>{% endif %}
+    {% if wg_connection and not fix_login %}</details>{% endif %}
     {% endif %}
     {% if pin %}
-      <details class="access-help"{% if candidate %} open{% endif %}>
+      <details class="access-help"{% if candidate or inspect_pin %} open{% endif %}>
         <summary>Сертификат роутера</summary>
         <small>Сохранённый отпечаток SHA-256</small><code>{{ pin }}</code>
         <form method="post">{% csrf_token %}
@@ -100,8 +76,21 @@
         </form>
       </details>
     {% endif %}
-    {% if not local_form and not domain_form %}
-      <a class="access-help" href="{% url 'wg_rci' router.pk %}">Дополнительно · домен, другой порт или токен</a>
+    {% if need_domain or domain_form.errors or replace_login %}
+      {% include "panel/wg_certificate_name.html" %}
+    {% endif %}
+    {% if not replace_login %}
+    <details class="access-help"{% if local_open %} open{% endif %}>
+      <summary>Технические параметры</summary>
+      {% if local_form %}
+        <h3>Адрес и протокол</h3>
+        {% include "panel/ip_access.html" with flat=True %}
+      {% endif %}
+      {% if not need_domain and not domain_form.errors %}
+      {% include "panel/wg_certificate_name.html" %}
+      {% endif %}
+      <a class="secondary wide" href="{% url 'wg_rci' router.pk %}">Другой порт, домен или токен</a>
+    </details>
     {% endif %}
     {% if wg_connection and not peer.deleting %}
       {% include "panel/connection_delete.html" with connection=wg_connection %}

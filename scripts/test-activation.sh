@@ -34,7 +34,7 @@ UNIT
 for task in status panels; do
     printf '[Service]\nEnvironmentFile=%s\nExecStart=/usr/bin/true\n' "$envfile" >"/etc/systemd/system/keenetic-check-$task.service"
 done
-for unit in keen-wg keen-wg-sync@ keen-wg-refresh keen-wg-check keen-wg-proxy; do
+for unit in keen-wg keen-wg-onboard keen-wg-sync@ keen-wg-refresh keen-wg-check keen-wg-proxy; do
     dir="/run/systemd/system/$unit.service.d"
     mkdir -p "$dir"
     printf '[Service]\nNetworkNamespacePath=/run/netns/keen-ci\n' >"$dir/20-lab.conf"
@@ -46,7 +46,8 @@ trap 'journalctl -u keen-wg-proxy.service -u keenetic-panel.service -u keen-wg.s
 # OnBootSec may fire immediately in the disposable VM. Drain its jobs
 # before restarting the test interface and its dependent sync socket.
 restart_lab_hub() {
-    systemctl stop keen-wg-refresh.timer keen-wg-check.timer
+    systemctl is-active --quiet keen-wg-onboard.service
+    systemctl stop keen-wg-onboard.service keen-wg-refresh.timer keen-wg-check.timer
     local job attempt state
     for job in keen-wg-check.service keen-wg-refresh.service; do
         for attempt in {1..60}; do
@@ -58,7 +59,7 @@ restart_lab_hub() {
     done
     systemctl restart keen-wg.service
     systemctl start keen-wg-refresh.service
-    systemctl start keen-wg-refresh.timer keen-wg-check.timer
+    systemctl start keen-wg-onboard.service keen-wg-refresh.timer keen-wg-check.timer
 }
 activate=("${net[@]}" /usr/bin/python3 -I scripts/activate-hub.py lab.example.net --migrate-root)
 "${activate[@]}" --check
@@ -234,13 +235,24 @@ PY
 kill "$listener"
 trap - EXIT
 # Verify the unprivileged sampler through the actual second WG interface.
-# The RCI fixture exposes only a byte counter in this disposable namespace.
+# The onboarding worker must verify RCI before the sampler can read counters.
+systemctl stop keen-wg-check.timer keen-wg-check.service
+systemctl is-active --quiet keen-wg-onboard.service
 mkdir -p /run/systemd/system/keenetic-traffic.service.d
 printf '[Service]\nNetworkNamespacePath=/run/netns/keen-ci\n' >/run/systemd/system/keenetic-traffic.service.d/20-lab.conf
 "${router[@]}" python3 -I - <<'PY' &
 import json, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Stats(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.client_address[0] == "10.77.0.1"
+        assert self.headers["X-NDMA-TKN"] == "lab-only"
+        data = {"/rci/show/version": {"title": "5.1.10", "model": "Lab"},
+                "/rci/show/system": {"uptime": 1200},
+                "/rci/show/interface": [{"id": "Bridge0", "type": "Bridge", "state": "up"}]}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(data[self.path]).encode())
     def do_POST(self):
         assert self.path == "/rci/" and self.client_address[0] == "10.77.0.1"
         assert self.headers["X-NDMA-TKN"] == "lab-only"
@@ -269,12 +281,18 @@ from panel.models import Connection, Router, TrafficWatch
 from panel.secrets import encrypt_secret
 router = Router.objects.get(name="second")
 peer = router.wg
-peer.handshake = peer.checked_at = timezone.now()
 peer.firewall_http = True
-peer.save(update_fields=["handshake", "checked_at", "firewall_http"])
+peer.save(update_fields=["firewall_http"])
 c = Connection.objects.create(router=router, wg_peer=peer, name="Traffic", method="vpn",
     endpoint="http://10.77.0.3:80", auth_method="token", password="fernet$" + encrypt_secret("lab-only"),
-    interfaces_data=[{"name":"Bridge0","type":"Bridge"}], status="online", checked_at=timezone.now())
+    wg_setup_started=timezone.now())
+for _ in range(35):
+    time.sleep(1)
+    c.refresh_from_db()
+    if c.status == "online":
+        break
+assert c.status == "online" and c.firmware == "5.1.10" and c.wg_setup_started is None
+print("Initial RCI verified over WireGuard without browser or periodic checker")
 TrafficWatch.objects.create(connection=c, until=int(time.time())+45)
 PY
 )

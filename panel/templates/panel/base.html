@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Панель{% endblock %} · Keenetic</title>
-  <link rel="stylesheet" href="{% static 'panel/app.css' %}?v=wireguard-client-ui-10">
+  <link rel="stylesheet" href="{% static 'panel/app.css' %}?v=wireguard-client-ui-11">
   {% block styles %}{% endblock %}
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){}</script>
 </head>
@@ -33,5 +33,5 @@
 </div>
 {% include "panel/create_dialog.html" with form=client_create_form %}
 {% endif %}
-<script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8-client-ui-15" defer></script>
+<script src="{% static 'panel/app.js' %}?v=firmware-status-20261212-v8-client-ui-16" defer></script>
 </body></html>

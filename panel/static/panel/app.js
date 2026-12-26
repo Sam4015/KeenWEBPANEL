@@ -134,12 +134,23 @@ document.querySelectorAll("[data-wg-intro]").forEach(intro => {
   const {wg_username: login, wg_password: password, wg_http: http} = form.elements;
   const summary = intro.querySelector("[data-access-summary]");
   const automatic = summary.textContent;
+  const edit = intro.querySelector("[data-edit-login]");
+  const loginBox = intro.querySelector("[data-login-edit]");
+  function reveal(show) {
+    loginBox.hidden = !show;
+    edit.setAttribute("aria-expanded", String(show));
+    if (show) login.focus();
+  }
+  edit.addEventListener("click", () => reveal(loginBox.hidden));
+  form.addEventListener("reset", () => reveal(false));
   function sync() {
     const tunnel = mode.value === "tunnel";
     for (const fields of intro.querySelectorAll("[data-wg-credentials], [data-wg-manual]")) {
       fields.hidden = fields.disabled = tunnel;
     }
-    intro.querySelector("[data-login-summary]").hidden = tunnel;
+    intro.querySelector("[data-mode-label]").textContent = ({
+      managed: "Автовход и правила", login: "Автовход без правил", tunnel: "Только туннель"
+    })[mode.value] + " · изменить";
     summary.textContent = http.checked ? automatic : "Для входа используем только HTTPS через WireGuard.";
     intro.querySelector("[data-login-notice]").hidden = tunnel;
     intro.querySelector("[data-login-only]").hidden = mode.value !== "login";
@@ -152,7 +163,7 @@ document.querySelectorAll("[data-wg-intro]").forEach(intro => {
   mode.addEventListener("change", sync);
   http.addEventListener("change", sync);
   login.addEventListener("input", sync);
-  login.addEventListener("invalid", () => { login.closest("details").open = true; });
+  login.addEventListener("invalid", () => reveal(true));
   form.addEventListener("reset", () => setTimeout(sync, 0));
   // An implicit Enter must not opt in to firewall changes.
   form.addEventListener("keydown", event => {
@@ -189,6 +200,16 @@ if (clientDialog) {
       form.elements.via.value = wg ? "wg" : "https";
     }
     https.disabled = https.hidden = wg;
+    if (wg && intro) {
+      const note = intro.querySelector("[data-capacity]");
+      if (note) {
+        note.hidden = true;
+        fetch(form.action + "?capacity=1", {mode:"same-origin", cache:"no-store", redirect:"error"})
+          .then(response => response.json())
+          .then(({hint}) => { note.textContent = hint; note.hidden = !hint; })
+          .catch(() => {}); // The allocator rechecks atomically at submission.
+      }
+    }
     showCredentials();
     clientDialog.scrollTop = 0;
   }
@@ -472,9 +493,11 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
     const access = live.connections[card.dataset.awaitAccess]?.status;
     const statusChanged = access && access !== card.dataset.accessState;
     const tunnelChanged = access === "offline" && live.tunnel !== card.dataset.tunnelState;
-    if ((statusChanged || tunnelChanged)
+    const actionChanged = card.dataset.accessRevision && live.revision !== card.dataset.accessRevision;
+    if ((statusChanged || tunnelChanged || actionChanged)
         && !document.querySelector("dialog[open]")
-        && (!card.contains(document.activeElement) || document.activeElement.closest("[data-wg-download]"))) {
+        && !card.querySelector("input:focus,select:focus,textarea:focus,[data-interface-drag-handle]:focus")
+        && !card.querySelector("form[data-dirty]")) {
       location.reload();
       return;
     }
@@ -515,7 +538,10 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
         location.reload();
         return;
       }
-      if (tunnel) updateTunnel(live);
+      if (tunnel) {
+        updateTunnel(live);
+        if (["waiting", "checking", "retry"].includes(live.step)) waiting = true;
+      }
       for (const app of apps) {
         const row = rows.get(String(app.id));
         if (!row) continue;
@@ -548,6 +574,12 @@ document.querySelectorAll("[data-app-status-url]").forEach(card => {
       if (!document.hidden) timer = setTimeout(refresh, fast ? 2000 : 15000);
     }
   }
+  card.addEventListener("input", event => {
+    if (event.target.matches("input:not([type=hidden]),textarea")) {
+      const form = event.target.closest("form");
+      if (form && !form.closest("dialog")) form.dataset.dirty = "true";
+    }
+  });
   document.addEventListener("visibilitychange", refresh);
   window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
   timer = setTimeout(refresh, 1500);

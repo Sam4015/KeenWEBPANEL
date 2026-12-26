@@ -21,7 +21,8 @@ from django.utils import timezone
 
 from panel.models import Connection, WireGuardPeer
 from panel.wireguard import HubError
-from panel.wg_transport import (SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
+from panel.wg_onboarding import LoginBusy, login_lock, next_check
+from panel.wg_transport import (HTTPUnreachable, SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
                                 security_level_denied, tls_diagnostic, valid_endpoint)
 from panel.secrets import decrypt_secret
 from panel.wg_auth import keenetic_response
@@ -128,6 +129,8 @@ def probe_connection(connection, *, session=None):
                     setattr(connection, field, value)
                 return True, version
         except HubError as error:
+            if session is not None and isinstance(error, HTTPUnreachable):
+                session["retry_setup"] = True
             connection.diagnostic_message = str(error)
             return False, ""
         except (OSError, ValueError) as error:
@@ -135,6 +138,8 @@ def probe_connection(connection, *, session=None):
                 connection.diagnostic_message = "Ожидаем подключения WireGuard. Управление настроится автоматически."
             else:
                 connection.diagnostic_message = tls_diagnostic(error)
+                if session is not None and isinstance(error, (TimeoutError, ConnectionRefusedError)):
+                    session["retry_setup"] = True
             return False, ""
     endpoint = urlsplit(connection.endpoint)
     if not valid_endpoint(connection, endpoint):
@@ -587,10 +592,32 @@ def read_status(connection, *, timeout=15, upgrade=False, manual_https=False):
             if connection.wg_peer_id else "Роутер не ответил на проверку"
         )
 
-    return {field: getattr(connection, field) for field in update_fields + ["diagnostic_message"]}
+    fields = {field: getattr(connection, field) for field in update_fields + ["diagnostic_message"]}
+    fields.update(next_check(connection, session.get("retry_setup")))
+    return fields
 
 
 def refresh_connection(connection, *, manual_https=False):
+    if not connection.wg_peer_id:
+        return _refresh(connection, manual_https)
+    try:
+        with login_lock(connection.wg_peer_id):
+            # A queued job may outlive its profile, a password change or a rekey.
+            if not Connection.objects.filter(
+                    pk=connection.pk, wg_peer_id=connection.wg_peer_id,
+                    wg_peer__public=connection.wg_peer.public, wg_peer__deleting=False,
+                    wg_peer__enabled=True, wg_setup_started=connection.wg_setup_started,
+                    wg_retry_at=connection.wg_retry_at,
+                    endpoint=connection.endpoint, wg_tls_pin=connection.wg_tls_pin,
+                    username=connection.username, password=connection.password,
+                    auth_method=connection.auth_method).exists():
+                return connection
+            return _refresh(connection, manual_https)
+    except LoginBusy:
+        return connection
+
+
+def _refresh(connection, manual_https):
     was_online = connection.status == Connection.Status.ONLINE
     fields = read_status(connection, upgrade=True, manual_https=manual_https)
     if connection.wg_peer_id:
@@ -606,6 +633,10 @@ def refresh_connection(connection, *, manual_https=False):
         if "wg_https_misses" in fields:
             current = current.filter(wg_https_last_try=connection.wg_https_last_try)
         updated = current.update(**fields)
+        if updated:
+            for field in ("wg_setup_started", "wg_retry_at", "wg_retries"):
+                if field in fields:
+                    setattr(connection, field, fields[field])
         if updated and not was_online and connection.status == Connection.Status.ONLINE:
             # Also cover a first login via the manual check button.
             from panel.wg_firewall import pending

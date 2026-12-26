@@ -1,0 +1,9 @@
+<div class="wg-progress" aria-live="polite">
+  <div><span>Туннель WireGuard</span><strong>{% if live.tunnel == "online" %}Подключён{% else %}{{ live.tunnel_label }}{% endif %}</strong></div>
+  <div><span>Вход в роутер</span><strong>{% if live.step == "retry" %}Ожидаем ответа{% elif live.tunnel == "online" %}Проверяем…{% else %}После подключения{% endif %}</strong></div>
+  {% if live.step == "retry" %}
+    <small>Повторим автоматически после {{ wg_connection.wg_retry_at|date:"H:i:s" }} · попытка {{ wg_connection.wg_retries }} из 3.</small>
+  {% else %}
+    <small>Проверка продолжится, даже если закрыть карточку.</small>
+  {% endif %}
+</div>

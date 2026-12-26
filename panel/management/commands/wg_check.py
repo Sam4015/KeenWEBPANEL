@@ -19,7 +19,7 @@ class Command(BaseCommand):
         # must not cause another login on an already checked router.
         cutoff = timezone.now() - timedelta(minutes=180)
         profiles = Connection.objects.filter(
-            Q(checked_at__isnull=True) | Q(checked_at__lte=cutoff),
+            Q(checked_at__isnull=True) | Q(checked_at__lte=cutoff) | Q(wg_retry_at__lte=timezone.now()),
             wg_peer__enabled=True, wg_peer__deleting=False, wg_peer__registered=True,
             wg_peer__handshake__isnull=False,
         ).select_related("wg_peer__router__wireguardlease")

@@ -282,6 +282,10 @@ class HTTPUnavailable(HubError):
     """No compatible login challenge on an approved HTTP destination."""
 
 
+class HTTPUnreachable(HTTPUnavailable):
+    """No TCP response on any approved target. Safe to retry before login."""
+
+
 class HTTPPolicyDenied(HTTPUnavailable):
     """The router answered /auth but did not permit HTTP on this interface."""
 
@@ -306,8 +310,10 @@ def http_challenge(peer, lan):
     except URLError as error:
         if not isinstance(error.reason, (ConnectionRefusedError, TimeoutError)):
             raise
-        return False
-    except (TimeoutError, ConnectionRefusedError, http.client.HTTPException):
+        return None
+    except (TimeoutError, ConnectionRefusedError):
+        return None
+    except http.client.HTTPException:
         return False
 
 
@@ -330,9 +336,12 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
                     first = error
         if wg_auto_http:
             denied = None
+            unreachable = True
             for address in (["", wg_auto_lan] if wg_auto_lan else [""]):
                 try:
-                    if http_challenge(peer, address):
+                    challenge = http_challenge(peer, address)
+                    unreachable &= challenge is None
+                    if challenge:
                         return target(peer, "http", 80, address), ""
                 except HTTPPolicyDenied as error:
                     # An explicitly approved second address may still work.
@@ -342,6 +351,8 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
                     raise HTTPPolicyDenied(SNI_HTTP_DENIED) from None
                 raise denied
             if tls_diagnostic(first) != SNI_REQUIRED:
+                if unreachable:
+                    raise HTTPUnreachable(HTTP_UNAVAILABLE) from None
                 raise HTTPUnavailable(HTTP_UNAVAILABLE) from None
         raise first
 
