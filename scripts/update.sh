@@ -193,7 +193,11 @@ done
 # recursive ownership changes or ordinary SQLite rollback to that layout.
 if [[ -e /etc/keen-wg/panel.env || "$ENVIRONMENT_FILES" == *"/etc/keen-wg/"* ]] || systemctl is-active --quiet keen-wg.service; then
     python3 -I "$TMP_DIR/source/scripts/check-hub-release.py" "$TMP_DIR/source" "$APP_DIR" "$DATABASE_FILE"
-    for unit in keenetic-panel.service keen-wg.service keen-wg-proxy.service keenetic-traffic.service; do
+    units=(keenetic-panel.service keen-wg.service keen-wg-sync.socket keen-wg-refresh.timer keen-wg-check.timer keenetic-traffic.service)
+    if systemctl cat keen-wg-proxy.service >/dev/null 2>&1 || grep -qs '^WG_PROXY_DOMAIN=.' /etc/keen-wg/panel.env; then
+        units+=(keen-wg-proxy.service)
+    fi
+    for unit in "${units[@]}"; do
         systemctl is-active --quiet "$unit" || { echo "Не запущена служба $unit" >&2; exit 1; }
     done
     echo "Код панели и статика уже соответствуют релизу, миграции применены. Службы хаба работают."
