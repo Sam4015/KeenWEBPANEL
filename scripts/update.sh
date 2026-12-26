@@ -189,14 +189,6 @@ for path in "$TMP_DIR/source/manage.py" "$TMP_DIR/source/requirements.txt" "$TMP
     }
 done
 
-# Temporary migration for the existing active hub only. Preserve its ACLs and keys.
-if [[ "$SOURCE_REF" != main && -e /etc/keen-wg/panel.env ]] && systemctl is-active --quiet keen-wg.service; then
-    mkdir -p "$BACKUP_ROOT"
-    BACKUP_DIR="$(mktemp -d "$BACKUP_ROOT/before-9d93fa7-XXXXXXXX")"
-    /usr/bin/python3 -I "$TMP_DIR/source/scripts/once-9d93fa7.py" "$APP_DIR" "$ENV_FILE" "$BACKUP_DIR"
-    exit 0
-fi
-
 # A hub has its own timers, ACLs and privileged helper. Never apply the
 # recursive ownership changes or ordinary SQLite rollback to that layout.
 if [[ -e /etc/keen-wg/panel.env || "$ENVIRONMENT_FILES" == *"/etc/keen-wg/"* ]] || systemctl is-active --quiet keen-wg.service; then
