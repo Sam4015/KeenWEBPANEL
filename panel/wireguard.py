@@ -16,7 +16,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from .wg_config import render
 from .models import (DOMAIN_RE, Connection, PanelLink, ProxyGrant, RemovalNotice, RemovalResult,
-                     Router, WireGuardLease, WireGuardPeer)
+                     Router, RouterCertificate, WireGuardLease, WireGuardPeer)
 from .secrets import encrypt_secret, decrypt_secret
 
 
@@ -170,7 +170,8 @@ def release_client(router):
 
 
 def expire_leases():
-    # Keep no customer identity. Do not reuse the slot for the lifetime of a
+    RouterCertificate.objects.filter(expires_at__lte=timezone.now()).delete()
+    # Do not reuse the slot for the lifetime of a
     # gateway session. Never release a reservation still attached to a router.
     cutoff = timezone.now() - LEASE_HOLD
     RemovalNotice.objects.filter(created_at__lte=cutoff).delete()
@@ -241,6 +242,8 @@ def change(router, operation):
             raise HubError("Ожидаем проверки профиля на роутере.")
         if peer.profile_cleanup:
             RemovalNotice.objects.create(owner_id=router.owner_id, name=router.name, result=peer.profile_cleanup)
+        from .wg_rejoin import retire
+        retire(peer)
         peer.delete()
         release_client(router)
         return

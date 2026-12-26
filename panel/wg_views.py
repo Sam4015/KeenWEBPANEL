@@ -256,6 +256,15 @@ def access(request, pk):
             request.POST.get("binding", "").encode(), binding.encode())):
         messages.error(request, "Подключение изменилось или туннель недоступен. Обновите карточку.")
         return redirect("router", pk=pk)
+    remembered = None
+    if action == "remembered":
+        from .wg_rejoin import selected
+        pairing = wg_setup.pairing(peer, current)
+        if pairing and request.is_secure() and current.auth_method == "digest":
+            remembered = selected(current, pairing["binding"], request.POST.get("choice", ""))
+        if not remembered:
+            messages.error(request, "Запись устарела или туннель изменился. Обновите карточку.")
+            return redirect("router", pk=pk)
     if action in ("card_name", "pair"):
         pairing = wg_setup.pairing(peer, current)
         host = request.POST.get("hostname", "")
@@ -347,7 +356,7 @@ def access(request, pk):
             if not form.is_valid():
                 return show()
             credentials = form.credentials()
-        elif named or local or (action == "reuse" and saved):
+        elif remembered or named or local or (action == "reuse" and saved):
             credentials = {field: getattr(current, field) for field in ("username", "password", "auth_method")}
         elif action == "password" and form.is_valid():
             credentials = form.credentials()
@@ -355,7 +364,7 @@ def access(request, pk):
             return show()
         profile = wg_setup.auto_profile(peer, credentials)
         editing = action == "password" and current is not None
-        verify = bool(saved or named or local or (editing and (
+        verify = bool(saved or remembered or named or local or (editing and (
             current.checked_at or peer.handshake or configured_name or pinned)))
         if verify:
             # Always dial the selected peer through its own WireGuard interface. A name selects the ordinary
@@ -387,12 +396,15 @@ def access(request, pk):
                     profile.update(endpoint=endpoint, wg_tls_pin=pin)
                     # Consent applies to this test in memory. Persist it only on success.
                     peer.firewall_http = endpoint.startswith("http://")
+                elif remembered:
+                    profile.update(endpoint=remembered.endpoint, wg_tls_pin="")
                 elif not named:
                     profile["endpoint"], profile["wg_tls_pin"] = initial_tls(peer)
                 test = Connection(**profile)
                 automatic = ((local and not context["local_form"].cleaned_data["wg_address"])
                              or (editing and current.wg_tls_pin == "pending"))
-                fields = read_status(test, timeout=3, upgrade=automatic)
+                fields = read_status(test, timeout=3, upgrade=automatic,
+                                     expected_key=remembered.key if remembered else "")
                 profile.update(endpoint=test.endpoint, wg_tls_pin=test.wg_tls_pin)
                 ok = test.status == Connection.Status.ONLINE
                 detail = test.diagnostic_message or "Проверьте доступ к HTTPS и данные входа."
@@ -422,6 +434,8 @@ def access(request, pk):
                         if guide and guide["lan"]:
                             context["guide"] = dict(guide, tried_http=True)
                 messages.error(request, f"{detail} Старые настройки сохранены.")
+                if remembered:
+                    return redirect("router", pk=pk)
                 return show()
         with transaction.atomic():
             if current and not Connection.objects.select_for_update().filter(
@@ -444,6 +458,9 @@ def access(request, pk):
                 # A password change must never reset a concurrently enrolled certificate.
                 profile.pop("wg_tls_pin")
                 profile["endpoint"] = current.endpoint
+            if remembered and not remembered.consume(current, automatic=False):
+                messages.error(request, "Запись устарела. Обновите карточку.")
+                return redirect("router", pk=pk)
             revoke_shortcuts(peer)
             peer.firewall_http = profile["endpoint"].startswith("http://")
             peer.save(update_fields=["firewall_http"])

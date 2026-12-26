@@ -255,6 +255,9 @@ def router_detail(request, pk):
             del request.session["wg_download"]
             info["download_now"] = True
     info["pairing"] = wg_setup.pairing(info["peer"], info["wg_connection"])
+    if info["pairing"]:
+        from .wg_rejoin import choices
+        info["remembered"] = choices(info["wg_connection"], info["pairing"]["binding"])
     try:
         wg_network = wireguard.network() if settings.WG_ENDPOINT else None
     except wireguard.HubError:
@@ -285,6 +288,7 @@ def router_delete(request, pk):
             cleanup = request.POST.get("remove_profile") == "yes"
             WireGuardPeer.objects.filter(pk=peer.pk).update(
                 profile_cleanup=RemovalResult.REQUESTED if cleanup else "",
+                keep_certificate=request.POST.get("keep_certificate") == "yes",
                 deleting=True, firewall_enabled=False, firewall_checked_at=None,
                 firewall_message="Проверяем отзыв правил и отключение от хаба.")
             # Invalidate proxy grants immediately, even when the router is offline.

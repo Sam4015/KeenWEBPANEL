@@ -32,6 +32,14 @@ class User(AbstractUser):
     must_change_password = models.BooleanField(default=False)
 
 
+class RouterCertificate(models.Model):
+    """Short-lived hints for re-enrolment. No plaintext names or credentials."""
+    owner = models.ForeignKey(User, on_delete=models.CASCADE)
+    lookup = models.CharField(max_length=64, unique=True, editable=False)
+    sealed = models.TextField(editable=False)
+    expires_at = models.DateTimeField(db_index=True, editable=False)
+
+
 class Router(models.Model):
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="routers")
     name = models.CharField("Название", max_length=100)
@@ -78,6 +86,7 @@ class WireGuardPeer(models.Model):
     enabled = models.BooleanField(default=True)
     registered = models.BooleanField(default=False)
     deleting = models.BooleanField(default=False, editable=False)
+    keep_certificate = models.BooleanField(default=False, editable=False)
     profile_cleanup = models.CharField(max_length=16, choices=RemovalResult.choices, blank=True, editable=False)
     firewall_http = models.BooleanField(default=False, editable=False)
     firewall_enabled = models.BooleanField(default=False)
@@ -221,6 +230,13 @@ class Connection(models.Model):
                                      related_name="rci", on_delete=models.CASCADE)
     # Empty for ordinary profiles, "pending" for first contact, then SHA-256 of the TLS leaf.
     wg_tls_pin = models.CharField(max_length=64, blank=True, editable=False)
+    wg_tls_identity = models.TextField(blank=True, editable=False)
+
+    @property
+    def can_remember_certificate(self):
+        from .wg_rejoin import eligible
+        return eligible(self)
+
     # Only new automatic profiles participate in fast first-contact checks.
     wg_setup_started = models.DateTimeField(null=True, editable=False)
     wg_retry_at = models.DateTimeField(null=True, editable=False)

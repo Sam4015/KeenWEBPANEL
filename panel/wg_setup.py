@@ -10,7 +10,7 @@ from django.views.decorators.debug import sensitive_variables
 from .client_summary import https_origin
 from .models import Connection
 from .secrets import encrypt_secret
-from .wg_transport import (HTTP_DENIED, HTTP_UNAVAILABLE, SNI_DENIALS, SNI_MESSAGES,
+from .wg_transport import (HTTP_DENIED, HTTP_UNAVAILABLE, REJOIN_FAILED, SNI_DENIALS, SNI_MESSAGES,
                            TLS_REFUSED, TLS_TIMEOUT, auto_endpoint, lan_address)
 from .wireguard import HubError
 
@@ -96,7 +96,7 @@ def pairing(peer, current):
     if (not current or not peer or peer.deleting or peer.tunnel[0] != "online"
             or current.router_id != peer.router_id or current.wg_peer_id != peer.pk
             or current.endpoint != auto_endpoint(peer) or current.wg_tls_pin != "pending"
-            or current.status != "offline" or current.diagnostic_message not in SNI_MESSAGES
+            or current.status != "offline" or current.diagnostic_message not in (*SNI_MESSAGES, REJOIN_FAILED)
             or not current.password.startswith("fernet$")):
         return None
     # Bind the form to one checked profile. Do not expose keys or credentials.

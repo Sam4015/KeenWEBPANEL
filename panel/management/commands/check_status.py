@@ -22,14 +22,14 @@ from django.utils import timezone
 from panel.models import Connection, WireGuardPeer
 from panel.wireguard import HubError
 from panel.wg_onboarding import LoginBusy, login_lock, next_check
-from panel.wg_transport import (HTTPUnreachable, SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
+from panel.wg_transport import (HTTPUnreachable, REJOIN_FAILED, SNI_REQUIRED, enroll, handlers as transport_handlers, pending_profile,
                                 security_level_denied, tls_diagnostic, valid_endpoint)
 from panel.secrets import decrypt_secret
 from panel.wg_auth import keenetic_response
 
 
-def https_opener(endpoint="", username="", password="", auth_method="digest", *, peer_ip=None, pin=""):
-    handlers = transport_handlers(endpoint, peer_ip, pin)
+def https_opener(endpoint="", username="", password="", auth_method="digest", *, peer_ip=None, pin="", expected_key=""):
+    handlers = transport_handlers(endpoint, peer_ip, pin, expected_key)
     if auth_method == "token" and password:
         opener = build_opener(*handlers)
         opener.addheaders.append(("X-NDMA-TKN", password))
@@ -53,10 +53,10 @@ def _rci_url(connection, path):
 WG_LOGIN_REFUSED = "Keenetic отклонил вход (HTTP 401). Проверьте логин и пароль от веб-интерфейса роутера."
 
 
-def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
+def password_opener(endpoint, username, password, *, peer_ip=None, pin="", expected_key=""):
     """Use Keenetic's interactive RCI password challenge, with legacy Digest fallback."""
     cookies = CookieJar()
-    opener = build_opener(*transport_handlers(endpoint, peer_ip, pin), HTTPCookieProcessor(cookies))
+    opener = build_opener(*transport_handlers(endpoint, peer_ip, pin, expected_key), HTTPCookieProcessor(cookies))
     auth_url = _endpoint_url(endpoint, "/auth")
     try:
         challenge_response = opener.open(auth_url, timeout=15)
@@ -70,7 +70,7 @@ def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
         realm = headers.get("X-NDM-Realm", "")
         challenge = headers.get("X-NDM-Challenge", "")
     if not realm or not challenge:
-        return https_opener(endpoint, username, password, "digest", peer_ip=peer_ip, pin=pin)
+        return https_opener(endpoint, username, password, "digest", peer_ip=peer_ip, pin=pin, expected_key=expected_key)
 
     response_hash = keenetic_response(username, password, realm, challenge)
     request = Request(
@@ -85,12 +85,14 @@ def password_opener(endpoint, username, password, *, peer_ip=None, pin=""):
         return opener
 
 
-def connection_opener(connection):
+def connection_opener(connection, *, expected_key=""):
     if not valid_endpoint(connection, urlsplit(connection.endpoint)):
         raise OSError("Invalid RCI endpoint")
     password = decrypt_secret(connection.password.removeprefix("fernet$")) if connection.password else ""
     peer_ip = connection.wg_peer.ip if connection.wg_peer_id else None
     options = {"peer_ip": peer_ip}
+    if expected_key:
+        options["expected_key"] = expected_key
     if connection.wg_tls_pin:
         options["pin"] = connection.wg_tls_pin
     if connection.auth_method == "token":
@@ -100,7 +102,7 @@ def connection_opener(connection):
     return https_opener(connection.endpoint, **options)
 
 
-def probe_connection(connection, *, session=None, paired_name=None):
+def probe_connection(connection, *, session=None, paired_name=None, expected_key=""):
     if connection.wg_tls_pin == "pending":
         try:
             discovered = enroll(connection, paired_name=paired_name)
@@ -108,11 +110,11 @@ def probe_connection(connection, *, session=None, paired_name=None):
                 if not pending_profile(connection).exists():
                     raise OSError("Stale enrollment")
                 candidate = copy(connection)
-                candidate.endpoint, candidate.wg_tls_pin = discovered
+                candidate.endpoint, candidate.wg_tls_pin, remembered = discovered
                 http = candidate.endpoint.startswith("http://")
                 candidate.wg_peer = copy(connection.wg_peer)
                 candidate.wg_peer.firewall_http = http
-                ok, version = probe_connection(candidate, session=session)
+                ok, version = probe_connection(candidate, session=session, expected_key=remembered.key if remembered else "")
                 if not ok:
                     connection.diagnostic_message = (candidate.diagnostic_message or
                                                      "Не удалось подтвердить вход в RCI через WireGuard.")
@@ -123,6 +125,8 @@ def probe_connection(connection, *, session=None, paired_name=None):
                 with transaction.atomic():
                     if not pending_profile(connection).update(**changes):
                         raise OSError("Stale enrollment")
+                    if remembered and not remembered.consume(connection):
+                        raise OSError("Stale WireGuard recovery")
                     WireGuardPeer.objects.filter(pk=connection.wg_peer_id).update(firewall_http=http)
                 connection.wg_peer.firewall_http = http
                 for field, value in changes.items():
@@ -147,7 +151,7 @@ def probe_connection(connection, *, session=None, paired_name=None):
     version_url = urlunsplit((endpoint.scheme, endpoint.netloc, endpoint.path.rstrip("/") + "/rci/show/version", "", ""))
     opener = None
     try:
-        opener = connection_opener(connection)
+        opener = connection_opener(connection, expected_key=expected_key) if expected_key else connection_opener(connection)
         with opener.open(version_url, timeout=15) as response:
             data = json.loads(response.read(65536))
         if not isinstance(data, dict):
@@ -189,7 +193,9 @@ def probe_connection(connection, *, session=None, paired_name=None):
         if (session is not None and connection.wg_peer_id and endpoint.scheme == "https"
                 and opener is None and isinstance(reason, (TimeoutError, ConnectionError, ssl.SSLError))):
             session["tls_unavailable"] = True
-        if connection.wg_peer_id and isinstance(reason, ssl.SSLCertVerificationError):
+        if expected_key and (isinstance(reason, ssl.SSLCertVerificationError) or tls_diagnostic(reason) == SNI_REQUIRED):
+            connection.diagnostic_message = REJOIN_FAILED
+        elif connection.wg_peer_id and isinstance(reason, ssl.SSLCertVerificationError):
             connection.diagnostic_message = (
                 "Сертификат HTTPS изменился или истёк. Проверьте сертификат в настройках доступа."
                 if connection.wg_tls_pin else
@@ -522,14 +528,16 @@ def update_system_diagnostics(connection, data, checked_at):
     connection.save(update_fields=system_fields(connection, data, checked_at))
 
 
-def read_status(connection, *, timeout=15, upgrade=False, manual_https=False, paired_name=None, matches=None):
+def read_status(connection, *, timeout=15, upgrade=False, manual_https=False, paired_name=None,
+                matches=None, expected_key=""):
     """Read diagnostics with the same login, also for an unsaved access profile."""
     now = timezone.now()
     session = {}
     connection.diagnostic_message = ""
     connection.https_issue = ""
     enrolling = connection.wg_tls_pin == "pending"
-    online, version = probe_connection(connection, session=session, paired_name=paired_name)
+    online, version = probe_connection(connection, session=session, paired_name=paired_name,
+                                       expected_key=expected_key)
     # An explicitly selected HTTP address gets its first check as requested.
     # Automatic enrollment can use the authenticated session straight away.
     if (online and upgrade and connection.wg_peer_id and connection.endpoint.startswith("http://")
@@ -561,6 +569,10 @@ def read_status(connection, *, timeout=15, upgrade=False, manual_https=False, pa
         update_fields.extend(["firmware", "firmware_at"])
 
     if online:
+        if connection.wg_peer_id:
+            from panel.wg_rejoin import identity
+            connection.wg_tls_identity = identity(connection, session.get("opener"))
+            update_fields.append("wg_tls_identity")
         data = session.get("version", {})
         model = str(data.get("model") or "").strip()
         code = str(data.get("device") or "").strip()

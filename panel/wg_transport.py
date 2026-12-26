@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from django.conf import settings
 from django.utils import timezone
 
@@ -170,6 +171,7 @@ def fingerprint(der):
 SNI_REQUIRED = "Keenetic требует имя сертификата (SNI). В настройках доступа проверьте другой IP или укажите имя сертификата."
 SNI_HTTP_DENIED = "Роутер не сообщил имя сертификата (SNI) и запретил HTTP через WireGuard (403/0x1210)."
 LEGACY_SNI_HTTP_DENIED = "HTTPS требует имя сертификата (SNI). Роутер запретил HTTP через WireGuard (403/0x1210). Укажите имя сертификата."
+REJOIN_FAILED = "Не удалось подтвердить прежний сертификат. Проверьте, тот ли это роутер."
 SNI_DENIALS = (SNI_HTTP_DENIED, LEGACY_SNI_HTTP_DENIED)
 SNI_MESSAGES = (SNI_REQUIRED, *SNI_DENIALS, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
 
@@ -387,7 +389,7 @@ def http_challenge(peer, lan):
         return False
 
 
-def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
+def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False, remembered=None):
     """Select a single login destination, probing only before authentication."""
     if wg_auto_lan and wg_auto_lan != lan_address(peer.ip):
         raise HubError("Адрес LAN изменился. Подтвердите его в настройках доступа.")
@@ -397,6 +399,8 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
         if not unavailable(first):
             raise
         strict_vpn = tls_diagnostic(first) == SNI_REQUIRED
+        if strict_vpn and remembered:
+            return remembered.endpoint, ""
         if wg_auto_lan:
             try:
                 return auto_endpoint(peer, wg_auto_lan), read_peer_pin(peer, wg_auto_lan)
@@ -457,16 +461,20 @@ def enroll(connection, *, paired_name=None):
     if paired_name:
         if lan or not (DEVICE_NAME.fullmatch(paired_name) or NDNS_NAME.fullmatch(paired_name)):
             raise OSError("Invalid pairing")
-        return f"https://{paired_name}:443", ""
+        return f"https://{paired_name}:443", "", None
+    remembered = None
     # Manual LAN profiles stay on that address. No tokens on automatic HTTP.
     if lan:
         endpoint, pin = connection.endpoint, read_peer_pin(peer, lan)
     else:
-        endpoint, pin = choose_access(peer, wg_auto_lan=connection.wg_auto_lan,
+        from .wg_rejoin import recall
+        if connection.auth_method == "digest" and connection.password.startswith("fernet$"):
+            remembered = recall(connection)
+        endpoint, pin = choose_access(peer, remembered=remembered, wg_auto_lan=connection.wg_auto_lan,
                                       wg_auto_http=connection.wg_auto_http and connection.auth_method == "digest")
     if endpoint != connection.endpoint or not pin:
         # A change of address or protocol needs a successful RCI response.
-        return endpoint, pin
+        return endpoint, pin, remembered if remembered and remembered.endpoint == endpoint else None
     # Keep first-contact pinning for the original IP, even if login then fails.
     if not pending_profile(connection).update(wg_tls_pin=pin, wg_auto_http=False, wg_auto_lan=None):
         raise OSError("Stale enrollment")
@@ -491,13 +499,40 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
+class VerifiedHTTPS(http.client.HTTPSConnection):
+    """Normal PKI checks plus continuity of the public key for a remembered name."""
+
+    def __init__(self, host, *, handler, **kwargs):
+        self.handler = handler
+        super().__init__(host, **kwargs)
+
+    def connect(self):
+        super().connect()
+        try:
+            cert = x509.load_der_x509_certificate(self.sock.getpeercert(binary_form=True))
+            public = cert.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            key = hashlib.sha256(public).hexdigest()
+            expected = self.handler.expected_key
+            if expected and not secrets.compare_digest(expected, key):
+                raise ssl.SSLCertVerificationError("WireGuard TLS identity changed")
+            self.handler.verified_key = key
+        except Exception:
+            self.close()
+            raise
+
+
 class PeerHandler(HTTPSHandler, HTTPHandler):
     """Replace both default handlers so an opener cannot leave this origin."""
 
-    def __init__(self, endpoint, peer_ip, pin=""):
+    def __init__(self, endpoint, peer_ip, pin="", expected_key=""):
         self.origin = urlsplit(endpoint)
         self.peer_ip = peer_ip
         self.pin = pin
+        self.expected_key = expected_key
+        self.verified_key = ""
+        if expected_key and (pin or self.origin.scheme != "https" or self.origin.port != 443):
+            raise OSError("Invalid WireGuard TLS recovery")
         self.destination = peer_ip
         if self.origin.hostname != peer_ip and self.origin.hostname == lan_address(peer_ip):
             self.destination = self.origin.hostname
@@ -523,7 +558,11 @@ class PeerHandler(HTTPSHandler, HTTPHandler):
         if self.pin:
             conn = PinnedHTTPS(host, context=self._context, pin=self.pin, **kwargs)
         elif self.origin.scheme == "https":
-            conn = http.client.HTTPSConnection(host, context=self._context, **kwargs)
+            if self.expected_key or (self.origin.port == 443 and (
+                    DEVICE_NAME.fullmatch(self.origin.hostname) or NDNS_NAME.fullmatch(self.origin.hostname))):
+                conn = VerifiedHTTPS(host, handler=self, context=self._context, **kwargs)
+            else:
+                conn = http.client.HTTPSConnection(host, context=self._context, **kwargs)
         else:
             conn = http.client.HTTPConnection(host, **kwargs)
         conn._create_connection = self.connect_peer
@@ -574,9 +613,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def handlers(endpoint, peer_ip=None, pin=""):
+def handlers(endpoint, peer_ip=None, pin="", expected_key=""):
     if peer_ip is not None:
-        return [ProxyHandler({}), PeerHandler(endpoint, peer_ip, pin), NoRedirect()]
+        return [ProxyHandler({}), PeerHandler(endpoint, peer_ip, pin, expected_key), NoRedirect()]
     if endpoint.startswith("http://"):
         raise OSError("HTTP requires a WireGuard peer")
     if settings.WG_ENDPOINT:

@@ -1,7 +1,7 @@
 """Recognise a second tunnel in an existing authenticated HTTPS session.
 
 Evidence lives only for the current refresh. Never try names from the owner's
-other cards on an unrelated device, or retain an index after client deletion.
+other active cards on an unrelated device. Deleted profiles use wg_rejoin.
 """
 import http.client
 import json

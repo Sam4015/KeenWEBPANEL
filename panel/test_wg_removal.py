@@ -133,6 +133,20 @@ class ProfileRemovalTests(TestCase):
             source=RULE["source"], destination=RULE["destination"], port=2222)
         return label
 
+    def test_legacy_connection_gets_proof_from_the_authenticated_cleanup_session(self):
+        from .models import RouterCertificate
+        from .test_wg_upgrade import NAME
+
+        self.rci.endpoint = f"https://{NAME}:443"
+        self.rci.save()
+        self.assertFalse(self.rci.wg_tls_identity)
+        with tls_router(require_sni=True, hostname=NAME):
+            self.client.post(self.path + "delete/", {
+                "confirm": "delete-client", "remove_profile": "yes", "keep_certificate": "yes",
+            }, secure=True)
+            self.complete(Result.CONFIRMED)
+        self.assertTrue(RouterCertificate.objects.filter(owner=self.owner).exists())
+
     def test_pending_removal_not_counted_even_if_router_was_online(self):
         Connection.objects.filter(pk=self.rci.pk).update(status="online")
         for i in range(4):

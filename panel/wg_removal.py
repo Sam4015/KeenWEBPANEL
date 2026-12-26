@@ -142,6 +142,14 @@ def cleanup_profile(peer):
 @sensitive_variables()
 def checked_removal(peer, hub):
     api = RouterACL(peer)
+    # The cleanup session can confirm a legacy profile before its first scheduled poll.
+    if peer.keep_certificate:
+        from .wg_rejoin import identity
+        proof = identity(peer.rci, api.opener)
+        if proof:
+            from .models import Connection
+            Connection.objects.filter(pk=peer.rci.pk, wg_peer=peer, endpoint=peer.rci.endpoint).update(
+                wg_tls_identity=proof)
     config = api.request("show/rc/interface")
     live_path = "show/interface/" + api.device
     if not dedicated(api, config, api.request(live_path), hub):

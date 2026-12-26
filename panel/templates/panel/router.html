@@ -98,6 +98,22 @@
         {% include "panel/wg_guide.html" with on_card=True %}
       {% endif %}
       {% if pairing %}
+        {% if remembered %}
+          <details class="wg-guide">
+            <summary>Добавили этот роутер под другим именем?</summary>
+            <small>Выберите запись по дате удаления. До входа панель сверит открытый ключ сертификата через этот туннель.</small>
+            <form method="post" action="{% url 'wg_access' router.pk %}">{% csrf_token %}
+              <input type="hidden" name="access" value="remembered">
+              <label>Прежнее подключение
+                <select name="choice" required>
+                  {% if remembered|length > 1 %}<option value="">Выберите запись</option>{% endif %}
+                  {% for hint in remembered %}<option value="{{ hint.value }}">{{ hint.removed|date:"d.m H:i" }} · …{{ hint.suffix }}</option>{% endfor %}
+                </select>
+              </label>
+              <button type="submit" class="secondary wide">Сверить и подключить</button>
+            </form>
+          </details>
+        {% endif %}
         {% if setup_wg %}
           <form method="post" action="{% url 'wg_access' router.pk %}" hidden
                 data-wg-pair="{{ pairing.fingerprint }}" data-vpn="{{ pairing.ip }}">

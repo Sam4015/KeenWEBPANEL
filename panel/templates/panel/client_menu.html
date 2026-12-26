@@ -19,7 +19,13 @@
     {% endif %}
     {% if peer.permits.exists %}<small>Оставьте туннель включённым. Если роутер не ответит, панель повторит отзыв правил автоматически.</small>{% endif %}
   {% endif %}
-  <form method="post" action="{% url 'router_delete' router.pk %}" class="client-dialog-actions">
+  {% if peer.rci.can_remember_certificate %}
+    <label class="app-toggle">
+      <input type="checkbox" name="keep_certificate" value="yes" checked form="remove-client" autocomplete="off">
+      <span>Запомнить сертификат на 30 дней<small>Для повторного подключения сохраним имя сертификата и отпечаток открытого ключа в зашифрованном виде.</small></span>
+    </label>
+  {% endif %}
+  <form id="remove-client" method="post" action="{% url 'router_delete' router.pk %}" class="client-dialog-actions">
     {% csrf_token %}
     {% if peer %}<input type="hidden" name="remove_profile" value="yes">{% endif %}
     <input type="hidden" name="confirm" value="delete-client">
