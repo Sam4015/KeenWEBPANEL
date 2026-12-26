@@ -229,6 +229,25 @@ class ProfileRemovalTests(TestCase):
         self.failure = ""
         self.complete(Result.CONFIRMED)
 
+    def test_paused_removal_and_old_warning_are_only_in_history(self):
+        self.permit()
+        self.failure = "offline"
+        self.submit()
+        sync_firewalls()
+        receipt = RemovalNotice.objects.create(owner=self.owner, name="Home", result=Result.PROTECTED)
+        fresh = self.client.get("/clients/", secure=True)
+        self.assertGreater(fresh.context["removals"][0].banner_ms, 0)
+        RemovalNotice.objects.filter(pk=receipt.pk).update(created_at=timezone.now() - timedelta(seconds=13))
+        page = self.client.get("/clients/", secure=True)
+        before, history = page.content.decode().split("data-removal-history")
+        for text in ("data-paused", Result.PROTECTED.label):
+            self.assertNotIn(text, before)
+            self.assertIn(text, history)
+        self.assertIn(self.path, history)
+        self.assertEqual(page.context["removals"][0].banner_ms, 0)
+        self.assertTrue(self.peer.permits.exists())
+        self.assertTrue(WireGuardPeer.objects.get(pk=self.peer.pk).deleting)
+
     def test_lost_reply_and_hub_retry_never_repeat_profile_deletion(self):
         self.failure = "lost"
         self.fail_hub = True

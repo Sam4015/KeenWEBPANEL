@@ -23,11 +23,15 @@ async function matchRouter(vpn) {
   if (typeof key !== "string" || !/^[a-zA-Z0-9+/]{43}=$/.test(key)) return null;
   const data = await readRCI("acme");
   const acme = data?.acme ?? data;
-  const name = acme?.["default-domain"];
+  let name = acme?.["default-domain"];
   if (acme?.["default-domain-certificate-valid"] !== true ||
-      typeof name !== "string" || !/^[0-9a-f]{24}\.(keenetic|netcraze)\.io$/.test(name)) return null;
+      typeof name !== "string" || !/^[0-9a-f]{24}\.(keenetic|netcraze)\.io$/i.test(name)) {
+    name = acme?.["ndns-domain"];
+    if (acme?.["ndns-domain-acme"] !== true || acme?.["ndns-domain-error"] !== false ||
+        typeof name !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(keenetic|netcraze)\.link$/i.test(name)) return null;
+  }
   // No interface lists, session data or ACME account fields leave this tab.
-  return {key, name};
+  return {key, name: name.toLowerCase()};
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {

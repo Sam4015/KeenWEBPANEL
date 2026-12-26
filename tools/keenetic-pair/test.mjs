@@ -15,7 +15,7 @@ const sender = {id, frameId: 0, tab: {id: 1}, url: panel.href};
 const manifest = {host_permissions: ["http://192.168.1.1/*", "https://192.168.1.1/*"],
                   content_scripts: [{matches: [panel.origin + "/routers/*"]}]};
 const calls = [];
-let actual = key, valid = true, wrongTab = false;
+let actual = key, valid = true, wrongTab = false, secondary = {};
 let router, worker;
 runInNewContext(load("router"), {
   chrome: {runtime: {id, onMessage: {addListener: fn => router = fn}}},
@@ -30,7 +30,7 @@ runInNewContext(load("router"), {
       "/rci/show/interface": {Wireguard1: {address: vpn}, Wireguard2: {address: "10.2.0.2"}},
       "/rci/show/interface/Wireguard1": {address: vpn, id: "Wireguard1", wireguard: {"public-key": actual}},
       "/rci/show/acme": {acme: {"default-domain": domain, "default-domain-certificate-valid": valid,
-                                "acme-account": "must-not-leak"}}
+                                "acme-account": "must-not-leak", ...secondary}}
     };
     return {ok: true, text: async () => JSON.stringify(data[path])};
   }
@@ -67,6 +67,13 @@ actual = Buffer.alloc(32, 2).toString("base64");
 assert.equal(await send(worker, find, sender), null);
 actual = key;
 valid = false;
+assert.equal(await send(worker, find, sender), null);
+secondary = {"ndns-domain": "studio.netcraze.link", "ndns-domain-acme": true, "ndns-domain-error": false};
+assert.equal(await send(worker, find, sender), "studio.netcraze.link");
+secondary["ndns-domain-error"] = true;
+assert.equal(await send(worker, find, sender), null);
+secondary["ndns-domain-error"] = false;
+secondary["ndns-domain"] = "studio.netcraze.link.invalid";
 assert.equal(await send(worker, find, sender), null);
 valid = true;
 wrongTab = true;

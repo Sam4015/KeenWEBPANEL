@@ -420,6 +420,70 @@ class AutoRCITests(TestCase):
         self.assertTrue(self.client.get(self.access, secure=True).context["need_domain"])
         self.assertTrue(self.client.get(self.path, secure=True).context["pairing"])
 
+    def test_first_login_with_link_san_does_not_need_http(self):
+        self.create(wg_start="managed", wg_http="on")
+        self.online()
+        host = "office.netcraze.link"
+        with tls_router(require_sni=True, hostname=host) as server:
+            server.aliases = {ALIASES[1]}
+            call_command("wg_check")
+            profile = Connection.objects.get()
+            self.assertEqual((profile.status, profile.endpoint), ("online", f"https://{host}:443"))
+            self.assertFalse(profile.wg_peer.firewall_http)
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            self.assertEqual(server.requests[:5], [(p, host + ":443") for p in ["/auth", "/auth", *DIAGNOSTICS]])
+            self.assertEqual({origin for _, origin in server.requests}, {host + ":443"})
+
+    def test_strict_sni_can_reuse_unique_online_name_of_same_router_without_dns(self):
+        from .wg_transport import saved_tls_name
+        host = "a" * 24 + ".keenetic.io"
+        self.create(wg_start="managed", wg_http="on")
+        self.online()
+        other = Router.objects.create(owner=self.owner, name="Другой")
+        other.connections.create(method="direct", endpoint="https://other.keenetic.link",
+                                 status="online", checked_at=timezone.now())
+        direct = self.peer.router.connections.create(method="direct", endpoint=f"https://{host}",
+                                                     status="offline", checked_at=timezone.now())
+        self.assertIsNone(saved_tls_name(self.peer))
+        direct.status = "online"
+        direct.save()
+        duplicate = self.peer.router.connections.create(method="direct", endpoint="https://other.netcraze.link",
+                                                        status="online", checked_at=timezone.now())
+        self.assertIsNone(saved_tls_name(self.peer))
+        duplicate.delete()
+        with tls_router(require_sni=True, hostname=host) as server:
+            call_command("wg_check")
+            profile = Connection.objects.get(wg_peer=self.peer)
+            self.assertEqual((profile.status, profile.endpoint), ("online", f"https://{host}:443"))
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            self.assertEqual(server.names[:4], [None, *ALIASES, host])
+            self.assertEqual({origin for _, origin in server.requests}, {host + ":443"})
+
+    def test_strict_sni_denied_accepts_name_from_current_card_only(self):
+        from .wg_transport import SNI_HTTP_DENIED
+        self.create(wg_start="managed", wg_http="on")
+        self.online()
+        Connection.objects.update(status="offline", diagnostic_message=SNI_HTTP_DENIED, checked_at=timezone.now())
+        page = self.client.get(self.path, secure=True)
+        self.assertContains(page, 'value="card_name"', count=1)
+        self.assertNotContains(page, "Вставьте")
+        self.assertContains(page, "data-certificate-file")
+        self.assertContains(page, "/rci/show/acme")
+        host = "a" * 24 + ".keenetic.io"
+        post = {"access": "card_name", "hostname": host, "binding": page.context["pairing"]["binding"]}
+        with tls_router(require_sni=True, hostname=host) as server:
+            self.client.post(self.access, {**post, "binding": ""}, secure=True)
+            self.client.post(self.access, {**post, "hostname": '{"acme":{}}'}, secure=True)
+            self.assertFalse(server.destinations)
+            self.client.post(self.access, post, secure=True)
+            profile = Connection.objects.get()
+            self.assertEqual((profile.status, profile.endpoint), ("online", f"https://{host}:443"))
+            self.assertEqual(set(server.destinations), {(self.peer.ip, 443)})
+            self.assertNotContains(self.client.get(self.path, secure=True), 'value="card_name"')
+            server.destinations.clear()
+            self.client.post(self.access, post, secure=True)
+            self.assertFalse(server.destinations)
+
     def test_auto_http_unknown_service_does_not_receive_a_login(self):
         self.create(wg_http="on")
         self.online()

@@ -18,7 +18,7 @@ def build(host, address, output):
     manifest = {
         "manifest_version": 3,
         "name": "KeenWEBPANEL · Подключение Keenetic",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "description": f"Связать профиль WireGuard на {ip} с карточкой на {host}.",
         "host_permissions": lan,
         "background": {"service_worker": "worker.js"},

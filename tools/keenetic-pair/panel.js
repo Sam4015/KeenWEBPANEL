@@ -17,7 +17,8 @@
     if (!document.hidden && !document.querySelector("dialog[open]")) {
       attempts++;
       const name = await chrome.runtime.sendMessage({type: "find", vpn, fingerprint}).catch(() => null);
-      if (typeof name === "string" && /^[0-9a-f]{24}\.(keenetic|netcraze)\.io$/.test(name)
+      if (typeof name === "string" && (/^[0-9a-f]{24}\.(keenetic|netcraze)\.io$/.test(name) ||
+          /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(keenetic|netcraze)\.link$/.test(name))
           && !document.hidden && !document.querySelector("dialog[open]")) {
         notice.textContent = "Туннель совпал. Проверяем сертификат и вход через WireGuard…";
         form.elements.hostname.value = name;

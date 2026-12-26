@@ -1,4 +1,49 @@
-// Extract only the device name locally. Never submit the full ACME response.
+// Both the file picker and the advanced editor keep ACME account data local.
+function certificateName(data) {
+  const acme = data.acme ?? data;
+  const device = /^[a-f0-9]{24}\.(keenetic|netcraze)\.io$/i;
+  const link = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(keenetic|netcraze)\.link$/i;
+  let name = acme["default-domain"];
+  if (typeof name !== "string" || !device.test(name) || acme["default-domain-certificate-valid"] === false) {
+    name = acme["ndns-domain"];
+    if (typeof name !== "string" || !link.test(name) || acme["ndns-domain-acme"] !== true
+        || acme["ndns-domain-error"] !== false) {
+      const entries = Array.isArray(data.certificate) ? data.certificate : [];
+      const names = [...new Set(entries.filter(c => c?.["is-ndns"] === true && c["is-expired"] === false
+        && typeof c.domain === "string").map(c => c.domain.toLowerCase()))];
+      const devices = names.filter(n => device.test(n));
+      const options = devices.length ? devices : names.filter(n => link.test(n));
+      name = options.length === 1 ? options[0] : "";
+    }
+  }
+  return name.toLowerCase();
+}
+
+document.querySelectorAll("[data-certificate-file]").forEach(form => {
+  const picker = form.querySelector('input[type="file"]'); // No name: never included in the POST.
+  const button = form.querySelector("button");
+  const status = form.querySelector('[role="status"]');
+  button.addEventListener("click", () => picker.click());
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    picker.value = "";
+    button.disabled = true;
+    let name;
+    try {
+      if (file.size <= 65536) name = certificateName(JSON.parse(await file.text()));
+    } catch { /* Do not echo the file or a parser error. */ }
+    if (!name) {
+      status.textContent = "Нет однозначного имени сертификата. Проверьте файл show acme.";
+      button.disabled = false;
+      return;
+    }
+    form.elements.hostname.value = name;
+    status.textContent = "Проверяем сертификат и вход через WireGuard…";
+    form.requestSubmit();
+  });
+});
+
 document.querySelector("input[data-acme]")?.addEventListener("paste", event => {
   const text = event.clipboardData?.getData("text/plain").trim();
   if (!text) return;
@@ -21,13 +66,11 @@ document.querySelector("input[data-acme]")?.addEventListener("paste", event => {
   if (!text.startsWith("{")) return;
   event.preventDefault();
   field.value = "";
-  field.setCustomValidity("Не найдено служебное имя. Вставьте значение default-domain.");
+  field.setCustomValidity("Не удалось выбрать сертификат. Укажите его действующее имя.");
   try {
     const data = JSON.parse(text);
-    const acme = data.acme ?? data;
-    const name = acme?.["default-domain"];
-    if (typeof name === "string" && /^[a-f0-9]{24}\.(keenetic|netcraze)\.io$/i.test(name)
-        && acme["default-domain-certificate-valid"] !== false) {
+    const name = certificateName(data);
+    if (name) {
       field.value = name.toLowerCase();
       field.setCustomValidity("");
     }
@@ -287,7 +330,22 @@ document.querySelectorAll("[data-dismiss-removal]").forEach(form => {
     } catch { /* Leave unacknowledged warnings visible. */ }
   };
   form.addEventListener("submit", event => { event.preventDefault(); dismiss(); });
-  if (success) setTimeout(dismiss, 5000);
+  if (success) {
+    setTimeout(dismiss, Number(note.dataset.bannerMs));
+  } else {
+    // Preserve unconfirmed router cleanup for inspection, even after the banner disappears.
+    const historyList = document.querySelector("[data-removal-history]");
+    const archive = () => {
+      if (!note.isConnected || historyList.contains(note)) return;
+      if (note.matches(":focus-within")) {
+        note.addEventListener("focusout", () => setTimeout(archive, 0), {once: true});
+        return;
+      }
+      historyList.append(note);
+    };
+    setTimeout(archive, Number(note.dataset.bannerMs));
+    setTimeout(() => note.remove(), Number(note.dataset.remainingMs));
+  }
 });
 
 const inventory = document.querySelector("[data-inventory]");

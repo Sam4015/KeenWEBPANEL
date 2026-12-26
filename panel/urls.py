@@ -186,11 +186,19 @@ def clients(request):
         client_panels.setdefault(panel.router_id, []).append(panel)
 
     clients = [client_summary(router, client_panels.get(router.pk, [])) for router in routers]
+    now = timezone.now()
+    receipts = list(RemovalNotice.objects.filter(
+        owner=request.user, created_at__gte=now - timedelta(minutes=15)).order_by("-pk"))
+    for notice in receipts:
+        # A reload or a second deletion must not restart the banner timer.
+        age_ms = max(0, int((now - notice.created_at).total_seconds() * 1000))
+        duration = 5000 if notice.result == RemovalResult.CONFIRMED else 12000
+        notice.banner_ms = max(0, duration - age_ms)
+        notice.remaining_ms = max(0, 900000 - age_ms)
     return render(request, "panel/clients.html", {
         "inventory_revision": inventory_revision(r.pk for r in routers),
         "pending_removals": deleting.select_related("router"),
-        "removals": RemovalNotice.objects.filter(
-            owner=request.user, created_at__gte=timezone.now() - timedelta(minutes=15)).order_by("-pk"),
+        "removals": receipts,
         "clients": clients, "update_count": sum(bool(item["updates"]) for item in clients),
     })
 

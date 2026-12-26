@@ -1,7 +1,27 @@
 <div class="wg-guide" data-guide>
   {% if guide.sni and guide.tried_http %}
     <strong>Для HTTPS нужно имя сертификата</strong>
-    <small>Автоматически определить имя не удалось.{% if guide.denied %} Роутер запретил HTTP через туннель.{% endif %}</small>
+    {% if guide.denied %}
+      <small>Роутер требует имя до входа по HTTPS и запретил HTTP в туннеле. Пароль ещё не проверялся.</small>
+    {% else %}
+      <small>Роутер не сообщил имя до входа. Подключиться по HTTP не удалось.</small>
+    {% endif %}
+    {% if on_card and pairing %}
+      <small>Проверьте доступ к управлению на интерфейсе WireGuard. Не открывайте HTTP из интернета. Следующая автопроверка через 180 минут после последней попытки.</small>
+      <details data-local-certificate>
+        <summary>Если доступен только HTTPS</summary>
+        <small>На компьютере с расширением панели войдите в роутер по локальному IP в соседней вкладке. Помощник сверит туннель и передаст имя автоматически.</small>
+        <small>Без помощника сохраните ответ <b>/rci/show/acme</b> из локального интерфейса этого роутера и выберите файл. Панель получит только имя сертификата.</small>
+        <form method="post" action="{% url 'wg_access' router.pk %}" data-certificate-file>{% csrf_token %}
+          <input type="hidden" name="binding" value="{{ pairing.binding }}">
+          <input type="hidden" name="access" value="card_name">
+          <input type="hidden" name="hostname">
+          <input type="file" aria-label="Данные сертификата" hidden>
+          <button type="button" class="secondary wide">Выбрать файл роутера</button>
+          <small role="status"></small>
+        </form>
+      </details>
+    {% endif %}
   {% elif guide.denied %}
     <strong>Роутер запретил HTTP через туннель</strong>
     <small>Проверьте «Пользователи и доступ» и правила на интерфейсе WireGuard. Не открывайте HTTP из интернета.</small>
@@ -37,6 +57,8 @@
     </details>
   {% endif %}
   {% if on_card %}
-    <a class="secondary wide" href="{% url 'wg_access' router.pk %}">{% if guide.sni %}Указать имя сертификата{% else %}Другие настройки доступа{% endif %}</a>
+    {% if not guide.sni or not guide.tried_http or not pairing %}
+      <a class="secondary wide" href="{% url 'wg_access' router.pk %}">{% if guide.sni %}Указать имя сертификата{% else %}Другие настройки доступа{% endif %}</a>
+    {% endif %}
   {% endif %}
 </div>

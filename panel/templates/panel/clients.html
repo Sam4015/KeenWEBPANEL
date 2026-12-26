@@ -7,20 +7,15 @@
   {% if clients %}<label class="search"><svg><use href="#i-search"/></svg><input type="search" aria-label="Поиск клиентов" placeholder="Имя или модель" data-search></label>{% endif %}
 </header>
 {% for peer in pending_removals %}
-  <div class="notice" role="status" data-deleting="{{ peer.router_id }}"{% if peer.firewall_checked_at %} data-paused{% endif %}>
-    <strong>{{ peer.router.name }}</strong> · {% if peer.firewall_checked_at %}Удаление приостановлено. Панель повторит попытку автоматически.{% else %}Завершаем удаление…{% endif %}
-    <a href="{% url 'router' peer.router_id %}">Подробности</a>
-  </div>
+  {% if not peer.firewall_checked_at %}
+    <div class="notice" role="status" data-deleting="{{ peer.router_id }}">
+      <strong>{{ peer.router.name }}</strong> · Завершаем удаление…
+      <a href="{% url 'router' peer.router_id %}">Подробности</a>
+    </div>
+  {% endif %}
 {% endfor %}
 {% for receipt in removals %}
-  <div class="notice removal-receipt {% if receipt.result == 'confirmed' %}success{% else %}warning{% endif %}" role="status">
-    <form method="post" action="{% url 'dismiss_removal' receipt.pk %}" data-dismiss-removal>
-      {% csrf_token %}
-      <button class="square" type="submit" aria-label="Закрыть уведомление об удалении {{ receipt.name }}"><svg><use href="#i-close"/></svg></button>
-    </form>
-    <strong>Клиент «{{ receipt.name }}» удалён. Ключ на сервере отозван.</strong>
-    <p>{{ receipt.get_result_display }}</p>
-  </div>
+  {% if receipt.banner_ms %}{% include "panel/removal_notice.html" %}{% endif %}
 {% endfor %}
 {% if update_count %}<p class="update">Доступно обновление KeeneticOS · {{ update_count }}</p>{% endif %}
 {% if clients %}
@@ -72,4 +67,20 @@
 </div>
 <p class="empty-state" data-no-results hidden>Клиентов с таким именем или моделью нет.</p>
 {% else %}<div class="empty-state"><h2>Клиентов пока нет</h2><p>Выберите «Добавить объект» в меню.</p></div>{% endif %}
+{% if pending_removals or removals %}
+<details class="removal-history" data-removal-history>
+  <summary>Удаление клиентов</summary>
+  {% for peer in pending_removals %}
+    {% if peer.firewall_checked_at %}
+      <div class="notice" data-deleting="{{ peer.router_id }}" data-paused>
+        <strong>{{ peer.router.name }}</strong> · Удаление приостановлено. Панель повторит попытку автоматически.
+        <a href="{% url 'router' peer.router_id %}">Подробности</a>
+      </div>
+    {% endif %}
+  {% endfor %}
+  {% for receipt in removals %}
+    {% if not receipt.banner_ms and receipt.result != 'confirmed' %}{% include "panel/removal_notice.html" %}{% endif %}
+  {% endfor %}
+</details>
+{% endif %}
 {% endblock %}

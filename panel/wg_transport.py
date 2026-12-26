@@ -6,6 +6,7 @@ import re
 import secrets
 import socket
 import ssl
+from contextlib import closing
 from ipaddress import ip_address
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -237,6 +238,11 @@ def discover_name(peer, alias):
     devices = [name for name in names if DEVICE_NAME.fullmatch(name)]
     if devices:
         return devices[0] if len(devices) == 1 else None
+    # Some routers expose only their KeenDNS/CrazeDNS certificate.
+    # A wildcard, a shared alias or ambiguous names cannot identify a device.
+    links = [name for name in names if NDNS_NAME.fullmatch(name)]
+    if links:
+        return links[0] if len(links) == 1 else None
     if alias not in names:
         return None
 
@@ -245,8 +251,24 @@ def discover_name(peer, alias):
     origin = f"https://{alias}:443"
     opener = build_opener(*handlers(origin, peer.ip))
     with opener.open(origin + "/rci/show/acme", timeout=2) as response:
-        data = json.loads(response.read(16384))
-    return acme_name(data)
+        payload = response.read(16385)
+    if len(payload) <= 16384:
+        return acme_name(json.loads(payload), allow_ndns=True)
+
+
+def saved_tls_name(peer):
+    """Only an already working HTTPS connection of this router can hint at SNI."""
+    from .client_summary import https_origin
+
+    profiles = Connection.objects.filter(
+        router_id=peer.router_id, wg_peer=None, method=Connection.Method.DIRECT,
+        status=Connection.Status.ONLINE, checked_at__isnull=False,
+    ).only("endpoint", "method", "wg_peer_id")
+    names = {urlsplit(https_origin(profile)).hostname for profile in profiles}
+    if len(names) == 1:
+        name = names.pop()
+        if name and (DEVICE_NAME.fullmatch(name) or NDNS_NAME.fullmatch(name)):
+            return name
 
 
 def initial_tls(peer):
@@ -264,6 +286,18 @@ def initial_tls(peer):
             except (OSError, ValueError, RecursionError, http.client.HTTPException,
                     x509.ExtensionNotFound, x509.DuplicateExtension):
                 continue
+        # A previous direct connection contributes only the hostname. Check the
+        # certificate on this tunnel first, so a stale name cannot block HTTP.
+        name = saved_tls_name(peer)
+        if name:
+            try:
+                origin = f"https://{name}:443"
+                with closing(PeerHandler(origin, peer.ip).connection(name + ":443", timeout=2)) as conn:
+                    conn.connect()
+                return origin, ""
+            except OSError as exc:
+                if not unavailable(exc):
+                    raise
         raise
 
 

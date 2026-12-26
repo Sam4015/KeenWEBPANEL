@@ -385,6 +385,8 @@ input:is([type=checkbox],[type=radio]) { width:20px; height:20px; flex:none; mar
 .local-access [data-ip-choices] .app-toggle { display:flex; margin:0; padding:10px 12px; font-size:14px; font-weight:500; line-height:1.4 }
 .local-access [data-ip-choices] .app-toggle input { flex:none; margin:0 }
 .local-access [data-ip-choices] .app-toggle small { display:block; font-weight:400 }
+.removal-history { margin-top:20px }
+.removal-history:not(:has(.notice)) { display:none }
 .removal-receipt { position:relative; padding-right:52px }
 .removal-receipt form { position:absolute; top:5px; right:5px }
 .removal-receipt p { margin-top:5px }

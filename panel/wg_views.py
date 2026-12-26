@@ -29,7 +29,7 @@ from .secrets import encrypt_secret
 from .wg_auth import seal_credentials
 from .wg_firewall import FirewallError, peer_lock, pending, sync_firewalls
 from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
-from .wg_transport import (DEVICE_NAME, HTTPPolicyDenied, HTTPUnavailable, ROUTER_MODES, SNI_MESSAGES, app_target, auto_endpoint,
+from .wg_transport import (DEVICE_NAME, NDNS_NAME, HTTPPolicyDenied, HTTPUnavailable, ROUTER_MODES, SNI_MESSAGES, app_target, auto_endpoint,
                            choose_access, initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
                            tls_diagnostic, valid_pin)
 from .wireguard import HubError, application_lan, client_config, synchronize
@@ -256,14 +256,15 @@ def access(request, pk):
             request.POST.get("binding", "").encode(), binding.encode())):
         messages.error(request, "Подключение изменилось или туннель недоступен. Обновите карточку.")
         return redirect("router", pk=pk)
-    if action == "pair":
+    if action in ("card_name", "pair"):
         pairing = wg_setup.pairing(peer, current)
-        if (not pairing or not request.is_secure() or request.get_host() != settings.WG_PANEL_HOST
-                or not DEVICE_NAME.fullmatch(request.POST.get("hostname", ""))
+        host = request.POST.get("hostname", "")
+        if (not pairing or not request.is_secure() or (action == "pair" and request.get_host() != settings.WG_PANEL_HOST)
+                or not (DEVICE_NAME.fullmatch(host) or NDNS_NAME.fullmatch(host))
                 or not secrets.compare_digest(request.POST.get("binding", "").encode(), pairing["binding"].encode())):
             messages.error(request, "Не удалось подтвердить подключение. Обновите карточку и проверьте туннель.")
             return redirect("router", pk=pk)
-    named = action in ("domain", "domain_login", "pair")
+    named = action in ("domain", "domain_login", "pair", "card_name")
     form = wg_setup.RouterLogin(request.POST if action in ("password", "domain_login") else None,
                                  initial={"wg_username": (current and current.username) or "admin"})
     context = {"router": peer.router, "login": form, "saved": saved, "peer": peer, "wg_connection": current,

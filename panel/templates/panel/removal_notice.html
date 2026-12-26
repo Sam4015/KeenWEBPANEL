@@ -1,0 +1,9 @@
+  <div class="notice removal-receipt {% if receipt.result == 'confirmed' %}success{% else %}warning{% endif %}" role="status"
+       data-banner-ms="{{ receipt.banner_ms|stringformat:'d' }}" data-remaining-ms="{{ receipt.remaining_ms|stringformat:'d' }}">
+    <form method="post" action="{% url 'dismiss_removal' receipt.pk %}" data-dismiss-removal>
+      {% csrf_token %}
+      <button class="square" type="submit" aria-label="Закрыть уведомление об удалении {{ receipt.name }}"><svg><use href="#i-close"/></svg></button>
+    </form>
+    <strong>Клиент «{{ receipt.name }}» удалён. Ключ на сервере отозван.</strong>
+    <p>{{ receipt.get_result_display }}</p>
+  </div>
