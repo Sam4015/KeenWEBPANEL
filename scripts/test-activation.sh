@@ -11,7 +11,7 @@ net=(ip netns exec keen-ci)
 "${net[@]}" ip link set lo up
 "${net[@]}" sysctl -qw net.ipv4.ip_unprivileged_port_start=443
 mkdir -m 701 "$app"
-cp -r panel deploy manage.py settings.py wsgi.py "$app/"
+cp -r panel deploy requirements.txt manage.py settings.py wsgi.py "$app/"
 python3 -m venv "$app/.venv"
 "$app/.venv/bin/pip" install -q -r requirements.txt
 umask 077
@@ -292,6 +292,14 @@ with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as db:
     assert after[0] > before[0] and after[1] == before[1] == 0
     print("Traffic service received two WG samples", rows[1][0]-rows[0][0], "seconds apart")
 PY
+mkdir -p "$app/staticfiles"
+cp -r panel/static/panel "$app/staticfiles/"
+python3 -I scripts/check-hub-release.py "$PWD" "$app" "$data/data.sqlite3"
+echo '/* simulated drift */' >> "$app/staticfiles/panel/traffic.css"
+if python3 -I scripts/check-hub-release.py "$PWD" "$app" "$data/data.sqlite3"; then
+    echo "Unexpected acceptance of stale hub assets" >&2
+    exit 1
+fi
 systemctl disable --now keenetic-traffic.service
 kill "$listener"
 trap - EXIT

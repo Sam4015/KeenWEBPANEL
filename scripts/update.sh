@@ -127,7 +127,7 @@ on_exit() {
         elif (( UNITS_STOPPED == 1 )); then
             start_panel_units >/dev/null 2>&1 || true
         fi
-        echo "Резервная копия: $BACKUP_DIR" >&2
+        if (( BACKUP_READY )); then echo "Резервная копия: $BACKUP_DIR" >&2; fi
     fi
 
     rm -rf "$TMP_DIR"
@@ -170,10 +170,6 @@ id -u "$SERVICE_USER" >/dev/null 2>&1 || {
     exit 1
 }
 
-mkdir -p "$BACKUP_ROOT"
-BACKUP_DIR="$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -m 0700 "$BACKUP_DIR"
-
 echo "Скачиваю версию $SOURCE_REF из Sam4015/KeenWEBPANEL..."
 if [[ "$SOURCE_REF" == "main" ]]; then
     SOURCE_ARCHIVE_URL="https://github.com/Sam4015/KeenWEBPANEL/archive/refs/heads/main.tar.gz"
@@ -192,6 +188,21 @@ for path in "$TMP_DIR/source/manage.py" "$TMP_DIR/source/requirements.txt" "$TMP
         exit 1
     }
 done
+
+# A hub has its own timers, ACLs and privileged helper. Never apply the
+# recursive ownership changes or ordinary SQLite rollback to that layout.
+if [[ -e /etc/keen-wg/panel.env || "$ENVIRONMENT_FILES" == *"/etc/keen-wg/"* ]] || systemctl is-active --quiet keen-wg.service; then
+    python3 -I "$TMP_DIR/source/scripts/check-hub-release.py" "$TMP_DIR/source" "$APP_DIR" "$DATABASE_FILE"
+    for unit in keenetic-panel.service keen-wg.service keen-wg-proxy.service keenetic-traffic.service; do
+        systemctl is-active --quiet "$unit" || { echo "Не запущена служба $unit" >&2; exit 1; }
+    done
+    echo "Код панели и статика уже соответствуют релизу, миграции применены. Службы хаба работают."
+    exit 0
+fi
+
+mkdir -p "$BACKUP_ROOT"
+BACKUP_DIR="$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -m 0700 "$BACKUP_DIR"
 
 stop_panel_units
 UNITS_STOPPED=1

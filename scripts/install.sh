@@ -33,18 +33,6 @@ if [[ -z "$DOMAIN" ]]; then
 fi
 DOMAIN="${DOMAIN,,}"
 
-if ! python3 - "$DOMAIN" <<'PY'
-import re, sys
-name = sys.argv[1]
-label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-valid = len(name) <= 253 and re.fullmatch(rf"{label}(?:\.{label})+", name)
-raise SystemExit(0 if valid else 1)
-PY
-then
-    echo "Укажите домен без https://, пути и порта, например panel.example.com." >&2
-    exit 2
-fi
-
 if [[ $EUID -ne 0 ]]; then
     echo "Запустите установщик от root: sudo bash scripts/install.sh --domain ..." >&2
     exit 1
@@ -53,8 +41,8 @@ if [[ ! -f "$SOURCE_DIR/manage.py" || ! -f "$SOURCE_DIR/requirements.txt" || ! -
     echo "Исходники проекта не найдены. Запустите скрипт из корня KeenWEBPANEL." >&2
     exit 1
 fi
-if [[ -e "$APP_DIR" ]]; then
-    echo "$APP_DIR уже существует; установщик остановлен, чтобы сохранить имеющиеся данные." >&2
+if [[ -e "$APP_DIR" || -e "$ENV_FILE" || -e "$DATA_DIR/data.sqlite3" ]] || systemctl cat keenetic-panel.service >/dev/null 2>&1; then
+    echo "Обнаружена существующая установка панели, установщик остановлен, чтобы сохранить имеющиеся данные." >&2
     exit 1
 fi
 if ! command -v systemctl >/dev/null || [[ "$(ps -p 1 -o comm= | tr -d ' ')" != "systemd" ]]; then
@@ -73,6 +61,18 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y python3 python3-venv python3-pip build-essential libffi-dev libssl-dev openssl nginx certbot
+
+if ! python3 - "$DOMAIN" <<'PY'
+import re, sys
+name = sys.argv[1]
+label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+valid = len(name) <= 253 and re.fullmatch(rf"{label}(?:\.{label})+", name)
+raise SystemExit(0 if valid else 1)
+PY
+then
+    echo "Укажите домен без https://, пути и порта, например panel.example.com." >&2
+    exit 2
+fi
 
 id -u "$SERVICE_USER" >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
 install -d -o root -g root -m 0755 "$APP_DIR"
@@ -112,6 +112,7 @@ EOF
 ln -sfn "$NGINX_SITE" /etc/nginx/sites-enabled/keenetic-webpanel
 nginx -t
 systemctl enable --now nginx
+systemctl reload nginx
 certbot certonly --webroot -w /var/www/letsencrypt -d "$DOMAIN" \
     --email "$LE_EMAIL" --agree-tos --non-interactive --keep-until-expiring
 
@@ -171,6 +172,7 @@ run_as_app() {
         KEENETIC_DATABASE="$DATA_DIR/data.sqlite3" "$@"
 }
 run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" migrate --noinput
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0755 "$APP_DIR/staticfiles"
 run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" collectstatic --noinput
 chown -R root:root "$APP_DIR/staticfiles"
 chmod -R a+rX "$APP_DIR/staticfiles"
@@ -179,13 +181,15 @@ bash "$APP_DIR/scripts/install-traffic.sh" "$APP_DIR" "$APP_DIR/.venv" "$ENV_FIL
 systemctl reload nginx
 
 echo
-echo "Создаётся начальная учётная запись панели: admin / admin."
-echo "При первом входе панель потребует сменить пароль до доступа к разделам."
 run_as_app "$APP_DIR/.venv/bin/python" "$APP_DIR/manage.py" shell -c \
-    'from django.contrib.auth import get_user_model; User=get_user_model(); user=User.objects.create_superuser("admin", password="admin"); user.must_change_password=True; user.save(update_fields=["must_change_password"])'
+    'import secrets
+from django.contrib.auth import get_user_model
+password = secrets.token_urlsafe(20)
+get_user_model().objects.create_superuser("admin", password=password, must_change_password=True)
+print("Первый вход — admin. Временный пароль:", password)'
 systemctl restart keenetic-panel.service
 echo
 echo "Готово: https://$DOMAIN"
-echo "Первый вход: логин admin, пароль admin. Сразу задайте новый пароль."
+echo "При первом входе задайте новый пароль. Не публикуйте вывод установщика."
 echo "Добавьте клиентов и адреса роутеров в панели. Перед этим проверьте, что DNS A-запись домена указывает на этот VPS."
 
