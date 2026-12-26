@@ -100,10 +100,10 @@ def connection_opener(connection):
     return https_opener(connection.endpoint, **options)
 
 
-def probe_connection(connection, *, session=None):
+def probe_connection(connection, *, session=None, paired_name=None):
     if connection.wg_tls_pin == "pending":
         try:
-            discovered = enroll(connection)
+            discovered = enroll(connection, paired_name=paired_name)
             if discovered:
                 if not pending_profile(connection).exists():
                     raise OSError("Stale enrollment")
@@ -452,7 +452,7 @@ def normalize_interfaces(data):
     return interfaces
 
 
-def probe_interfaces(connection, *, opener=None, timeout=15):
+def probe_interfaces(connection, *, opener=None, timeout=15, matches=None):
     endpoint = urlsplit(connection.endpoint)
     if not valid_endpoint(connection, endpoint):
         return {"_error": "configuration"}
@@ -463,6 +463,11 @@ def probe_interfaces(connection, *, opener=None, timeout=15):
         interfaces = normalize_interfaces(data)
         if not interfaces:
             return {"_error": "invalid_response"}
+        if matches is not None:
+            from panel.wg_pairing import match
+            target = match(connection, _interface_records(data), opener)
+            if target:
+                matches.append(target)
         return {"interfaces": interfaces}
     except HTTPError as error:
         if error.code == 401:
@@ -517,14 +522,14 @@ def update_system_diagnostics(connection, data, checked_at):
     connection.save(update_fields=system_fields(connection, data, checked_at))
 
 
-def read_status(connection, *, timeout=15, upgrade=False, manual_https=False):
+def read_status(connection, *, timeout=15, upgrade=False, manual_https=False, paired_name=None, matches=None):
     """Read diagnostics with the same login, also for an unsaved access profile."""
     now = timezone.now()
     session = {}
     connection.diagnostic_message = ""
     connection.https_issue = ""
     enrolling = connection.wg_tls_pin == "pending"
-    online, version = probe_connection(connection, session=session)
+    online, version = probe_connection(connection, session=session, paired_name=paired_name)
     # An explicitly selected HTTP address gets its first check as requested.
     # Automatic enrollment can use the authenticated session straight away.
     if (online and upgrade and connection.wg_peer_id and connection.endpoint.startswith("http://")
@@ -569,7 +574,7 @@ def read_status(connection, *, timeout=15, upgrade=False, manual_https=False):
         if "_error" not in system:
             update_fields.extend(system_fields(connection, system, now))
 
-        interfaces = probe_interfaces(connection, opener=opener, timeout=timeout)
+        interfaces = probe_interfaces(connection, opener=opener, timeout=timeout, matches=matches)
         if "interfaces" in interfaces:
             connection.interfaces_data = interfaces["interfaces"]
             connection.interfaces_at = now
@@ -618,9 +623,14 @@ def refresh_connection(connection, *, manual_https=False):
         return connection
 
 
-def _refresh(connection, manual_https):
+def _refresh(connection, manual_https, paired_name=None):
     was_online = connection.status == Connection.Status.ONLINE
-    fields = read_status(connection, upgrade=True, manual_https=manual_https)
+    # Match only during an ordinary refresh of an already working HTTPS
+    # tunnel. A first login must never recursively trigger another pairing.
+    matches = [] if (was_online and connection.wg_peer_id and not manual_https
+                     and connection.endpoint.startswith("https://") and not connection.wg_tls_pin) else None
+    fields = read_status(connection, upgrade=True, manual_https=manual_https,
+                         paired_name=paired_name, matches=matches)
     if connection.wg_peer_id:
         # Never overwrite a concurrent change of credentials, endpoint or peer.
         if connection.wg_tls_pin == "pending" and connection.status == "unknown":
@@ -638,6 +648,9 @@ def _refresh(connection, manual_https):
             for field in ("wg_setup_started", "wg_retry_at", "wg_retries"):
                 if field in fields:
                     setattr(connection, field, fields[field])
+        if updated and matches:
+            from panel.wg_pairing import finish
+            finish(connection, matches[0], _refresh)
         if updated and not was_online and connection.status == Connection.Status.ONLINE:
             # Also cover a first login via the manual check button.
             from panel.wg_firewall import pending

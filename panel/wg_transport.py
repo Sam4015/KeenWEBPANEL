@@ -168,8 +168,10 @@ def fingerprint(der):
 
 
 SNI_REQUIRED = "Keenetic требует имя сертификата (SNI). В настройках доступа проверьте другой IP или укажите имя сертификата."
-SNI_HTTP_DENIED = "HTTPS требует имя сертификата (SNI). Роутер запретил HTTP через WireGuard (403/0x1210). Укажите имя сертификата."
-SNI_MESSAGES = (SNI_REQUIRED, SNI_HTTP_DENIED, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
+SNI_HTTP_DENIED = "Роутер не сообщил имя сертификата (SNI) и запретил HTTP через WireGuard (403/0x1210)."
+LEGACY_SNI_HTTP_DENIED = "HTTPS требует имя сертификата (SNI). Роутер запретил HTTP через WireGuard (403/0x1210). Укажите имя сертификата."
+SNI_DENIALS = (SNI_HTTP_DENIED, LEGACY_SNI_HTTP_DENIED)
+SNI_MESSAGES = (SNI_REQUIRED, *SNI_DENIALS, "Keenetic требует имя сертификата (SNI). Откройте настройки доступа и укажите домен роутера.")
 
 
 TLS_REFUSED = "Роутер отклонил соединение на порту 443. Проверьте порт HTTPS в службах управления."
@@ -321,12 +323,43 @@ class HTTPUnreachable(HTTPUnavailable):
     """No TCP response on any approved target. Safe to retry before login."""
 
 
+def redirect_name(error):
+    """Use only the HTTPS authority as a hint. Never request the Location URL."""
+    if error.code not in (301, 302, 303, 307, 308) or not hasattr(error.headers, "get_all"):
+        return
+    locations = error.headers.get_all("Location", [])
+    if len(locations) != 1:
+        return
+    # Match the raw authority, without normalising userinfo, control characters,
+    # backslashes, encoded labels or non-standard ports.
+    value = locations[0]
+    if len(value) > 2048 or not value.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in value):
+        return
+    match = re.fullmatch(r"https://([a-z0-9.-]+)(?::443)?(?:[/?#][^\\]*)?", value.lower())
+    if match and (DEVICE_NAME.fullmatch(match[1]) or NDNS_NAME.fullmatch(match[1])):
+        return match[1]
+
+
+def public_redirect(peer):
+    """Some firmware redirects the web root even when HTTP /auth is disabled."""
+    origin = target(peer, "http", 80)
+    opener = build_opener(*handlers(origin, peer.ip))
+    try:
+        with opener.open(origin + "/", timeout=2):
+            return
+    except HTTPError as error:
+        with error:
+            return redirect_name(error)
+    except (OSError, ValueError, http.client.HTTPException):
+        return
+
+
 class HTTPPolicyDenied(HTTPUnavailable):
     """The router answered /auth but did not permit HTTP on this interface."""
 
 
 def http_challenge(peer, lan):
-    """Unauthenticated GET only. Never send a password to an arbitrary web server."""
+    """Return a recognised SNI hint, a challenge boolean, or None for a transport failure."""
     origin = target(peer, "http", 80, lan)
     opener = build_opener(*handlers(origin, peer.ip))
     try:
@@ -337,6 +370,8 @@ def http_challenge(peer, lan):
             headers = error.headers or {}
             if security_level_denied(error):
                 raise HTTPPolicyDenied(HTTP_DENIED) from None
+            if not lan and (name := redirect_name(error)):
+                return name
             if error.code == 429:
                 raise HubError("Слишком много запросов (HTTP 429). Повторите проверку позже.") from None
             return error.code == 401 and (
@@ -361,6 +396,7 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
     except OSError as first:
         if not unavailable(first):
             raise
+        strict_vpn = tls_diagnostic(first) == SNI_REQUIRED
         if wg_auto_lan:
             try:
                 return auto_endpoint(peer, wg_auto_lan), read_peer_pin(peer, wg_auto_lan)
@@ -371,17 +407,23 @@ def choose_access(peer, *, wg_auto_lan=None, wg_auto_http=False):
                     first = error
         if wg_auto_http:
             denied = None
+            vpn_denied = False
             unreachable = True
             for address in (["", wg_auto_lan] if wg_auto_lan else [""]):
                 try:
                     challenge = http_challenge(peer, address)
                     unreachable &= challenge is None
-                    if challenge:
+                    if strict_vpn and isinstance(challenge, str):
+                        return f"https://{challenge}:443", ""
+                    if challenge is True:
                         return target(peer, "http", 80, address), ""
                 except HTTPPolicyDenied as error:
                     # An explicitly approved second address may still work.
                     denied = error
+                    vpn_denied |= not address
             if denied:
+                if strict_vpn and vpn_denied and (name := public_redirect(peer)):
+                    return f"https://{name}:443", ""
                 if tls_diagnostic(first) == SNI_REQUIRED:
                     raise HTTPPolicyDenied(SNI_HTTP_DENIED) from None
                 raise denied
@@ -402,7 +444,7 @@ def pending_profile(connection):
         wg_auto_http=connection.wg_auto_http, wg_peer__firewall_http=peer.firewall_http)
 
 
-def enroll(connection):
+def enroll(connection, *, paired_name=None):
     if not connection.wg_peer_id or connection.wg_tls_pin != "pending":
         return
     peer = connection.wg_peer
@@ -412,6 +454,10 @@ def enroll(connection):
         raise OSError("Waiting for WireGuard")
     if not pending_profile(connection).exists():
         raise OSError("Stale enrollment")
+    if paired_name:
+        if lan or not (DEVICE_NAME.fullmatch(paired_name) or NDNS_NAME.fullmatch(paired_name)):
+            raise OSError("Invalid pairing")
+        return f"https://{paired_name}:443", ""
     # Manual LAN profiles stay on that address. No tokens on automatic HTTP.
     if lan:
         endpoint, pin = connection.endpoint, read_peer_pin(peer, lan)

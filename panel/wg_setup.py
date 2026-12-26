@@ -10,7 +10,7 @@ from django.views.decorators.debug import sensitive_variables
 from .client_summary import https_origin
 from .models import Connection
 from .secrets import encrypt_secret
-from .wg_transport import (HTTP_DENIED, HTTP_UNAVAILABLE, SNI_HTTP_DENIED, SNI_MESSAGES,
+from .wg_transport import (HTTP_DENIED, HTTP_UNAVAILABLE, SNI_DENIALS, SNI_MESSAGES,
                            TLS_REFUSED, TLS_TIMEOUT, auto_endpoint, lan_address)
 from .wireguard import HubError
 
@@ -196,7 +196,7 @@ def guided_access(peer, current):
     if binding:
         return {"binding": binding, "lan": lan_address(peer.ip), "tried_http": current.wg_auto_http,
                 "sni": current.diagnostic_message in SNI_MESSAGES,
-                "denied": current.diagnostic_message in (SNI_HTTP_DENIED, HTTP_DENIED)}
+                "denied": current.diagnostic_message in (*SNI_DENIALS, HTTP_DENIED)}
 
 
 def schedule_download(request, router):
