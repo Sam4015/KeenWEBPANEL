@@ -5,7 +5,7 @@ import json
 import os
 import socket
 from datetime import datetime, timedelta, timezone as utc
-from ipaddress import IPv4Network, IPv4Address
+from ipaddress import IPv4Network, IPv4Address, IPv4Interface
 from math import ceil
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -73,6 +73,40 @@ def endpoint(ip=None):
     return f"{host}:{settings.WG_PORT + (slot(ip) if ip else 0)}"
 
 
+def application_lan(peer):
+    """Home address from this peer's authenticated RCI snapshot, never a form field."""
+    if not settings.WG_LAN_SLOTS:
+        return ""
+    slot(peer.ip)
+    rci = getattr(peer, "rci", None)
+    if not rci or rci.router_id != peer.router_id:
+        return settings.WG_LAN_IP
+    addresses = set()
+    for item in rci.interfaces_data or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("type", "")).casefold() not in ("bridge", ""):
+            continue
+        if not {str(item.get(key, "")).casefold() for key in ("rci_id", "name")} & {"bridge0", "home"}:
+            continue
+        if "ipv4" not in item:
+            continue
+        try:
+            iface = IPv4Interface(str(item["ipv4"]))
+            ip = iface.ip
+            if iface.network.prefixlen < 31 and ip in (iface.network.network_address, iface.network.broadcast_address):
+                return ""
+        except ValueError:
+            return ""
+        if (ip in network() or not any(ip in IPv4Network(block) for block in
+                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
+            return ""
+        addresses.add(str(ip))
+    if len(addresses) > 1:
+        return ""
+    return next(iter(addresses), settings.WG_LAN_IP)
+
+
 def reconcile(peers):
     payload = {"network": str(network()), "port": settings.WG_PORT,
                "peers": {peer.public: peer.ip for peer in peers if peer.enabled}}
@@ -80,13 +114,33 @@ def reconcile(peers):
         for ip in payload["peers"].values():
             slot(ip)
         payload.update(slots=settings.WG_LAN_SLOTS, lan=settings.WG_LAN_IP)
-    try:
+        # Only a saved application on the identified Home address needs a
+        # second /32. Existing hub requests are unchanged for ordinary peers.
+        custom = {}
+        for peer in peers:
+            if not peer.enabled or peer.deleting:
+                continue
+            destinations = {app.lan_ip for app in peer.apps.all() if app.lan_ip and app.lan_ip != settings.WG_LAN_IP}
+            if destinations and (lan := application_lan(peer)) in destinations:
+                custom[peer.public] = lan
+        if custom:
+            payload["app_lan"] = custom
+
+    def exchange():
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(22)
             sock.connect("/run/keen-wg-sync.sock")
             sock.sendall(json.dumps(payload).encode() + b"\n")
             with sock.makefile("rb") as stream:
-                result = json.loads(stream.readline(600000))
+                return json.loads(stream.readline(600000))
+
+    try:
+        result = exchange()
+        # Pre-Home helpers reject unknown keys before mutating peers. Keep
+        # key revocation working during upgrades without retrying new errors.
+        if "app_lan" in payload and result == {"error": "sync failed"}:
+            del payload["app_lan"]
+            result = exchange()
         if (set(result["stats"]) != set(payload["peers"])
                 or len(base64.b64decode(result["public"], validate=True)) != 32):
             raise ValueError()
@@ -211,7 +265,7 @@ def change(router, operation):
 
 
 def inventory():
-    return list(WireGuardPeer.objects.select_related("router__wireguardlease"))
+    return list(WireGuardPeer.objects.select_related("router__wireguardlease", "rci").prefetch_related("apps"))
 
 
 def record(peers, result):

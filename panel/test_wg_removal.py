@@ -133,6 +133,27 @@ class ProfileRemovalTests(TestCase):
             source=RULE["source"], destination=RULE["destination"], port=2222)
         return label
 
+    def test_pending_removal_not_counted_even_if_router_was_online(self):
+        Connection.objects.filter(pk=self.rci.pk).update(status="online")
+        for i in range(4):
+            other = Router.objects.create(owner=self.router.owner, name=f"Router {i}")
+            other.connections.create(name="Direct", method="direct", endpoint="https://router.example.com",
+                                     status="online")
+        self.assertEqual(self.client.get("/", secure=True).context["active_count"], 5)
+        self.submit()
+        overview = self.client.get("/", secure=True)
+        clients = self.client.get("/clients/", secure=True)
+        self.assertEqual(overview.context["active_count"], 4)
+        self.assertEqual(len(clients.context["clients"]), 4)
+        self.assertEqual([chart["total"] for chart in overview.context["charts"]], [4] * 4)
+        self.assertEqual(clients.context["inventory_revision"], overview.context["inventory_revision"])
+        self.assertContains(clients, 'data-deleting=', count=1)
+        self.assertIn("no-store", clients["Cache-Control"])
+        self.complete(Result.CONFIRMED)
+        self.assertNotContains(self.client.get("/clients/", secure=True), "data-deleting=")
+        self.assertEqual(self.client.get("/clients/", secure=True, HTTP_ACCEPT="application/json").json(),
+                         {"deleting": [], "paused": [], "revision": clients.context["inventory_revision"]})
+
     def test_one_confirmation_removes_rules_first_then_profile_then_key(self):
         label = self.permit()
         self.assertContains(self.client.get(self.path, secure=True), 'name="remove_profile"')
@@ -140,6 +161,11 @@ class ProfileRemovalTests(TestCase):
         self.enqueue.assert_called_once_with(sync_firewalls, self.peer.pk)
         status = self.client.get("/clients/", secure=True, HTTP_ACCEPT="application/json")
         self.assertEqual(status.json()["deleting"], [self.router.pk])
+        self.assertEqual(status.json()["paused"], [])
+        WireGuardPeer.objects.filter(pk=self.peer.pk).update(firewall_checked_at=timezone.now())
+        self.assertContains(self.client.get("/clients/", secure=True), "data-paused")
+        self.assertEqual(self.client.get("/clients/", secure=True, HTTP_ACCEPT="application/json").json()["paused"],
+                         [self.router.pk])
         self.complete(Result.CONFIRMED)
         self.assertEqual(self.calls, [
             {"parse": f"no interface {self.device} ip access-group {label} in"},

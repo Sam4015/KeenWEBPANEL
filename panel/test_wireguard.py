@@ -39,6 +39,17 @@ class HelperTests(SimpleTestCase):
             with self.assertRaises(ValueError):
                 hub.layout(NET, port, slots, ip)
 
+    def test_application_lan_rejects_foreign_or_non_private_targets(self):
+        lan = "192.168.1.1"
+        devices = hub.layout(NET, 51871, 2, lan)
+        request = dict(network=str(NET), port=51871, peers={KEY: str(NET[3])}, slots=2, lan=lan)
+        for mapping in ({SERVER: "192.168.2.1"}, {KEY: "127.0.0.1"}, {KEY: "10.77.0.2"},
+                        {KEY: "1.1.1.1"}, {KEY: "10.10.1.1/24"}, {KEY: "169.254.169.254"}):
+            with patch.object(hub, "run", return_value="[]") as run:
+                with self.assertRaises(ValueError):
+                    hub.isolated_sync(NET, 51871, dict(request, app_lan=mapping), SERVER, devices, lan)
+                self.assertFalse(any(c.args[:2] == ("wg", "set") for c in run.call_args_list))
+
     def test_lan_sync_rollback_and_mismatch(self):
         lan = "192.168.1.1"
         devices = hub.layout(NET, 51871, 2, lan)
@@ -445,7 +456,7 @@ class PeerTests(TestCase):
         with patch("panel.wireguard.reconcile", side_effect=HubError("Сбой хаба")):
             self.client.post(self.path + "delete/", {"confirm": "delete-client"}, secure=True)
         self.assertTrue(WireGuardPeer.objects.get().deleting)
-        self.assertContains(self.client.get("/clients/", secure=True), "Удаление выполняется")
+        self.assertContains(self.client.get("/clients/", secure=True), "Удаление приостановлено")
         self.assertEqual(self.post("download").status_code, 302)
         call_command("wg_check")
         self.assertFalse(Router.objects.exists())

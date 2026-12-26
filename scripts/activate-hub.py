@@ -31,7 +31,7 @@ BOOT = ("keen-wg.service", "keen-wg-sync.socket", *TIMER_UNITS)
 # application's working directory with administrator privileges.
 FILES = {
     "keen-wg-onboard.service": "bcd3d596af5090b35e75d8e33b3d34e863e09cd59449e4009afabf7f483a4d35",
-    "hub.py": "9df9606a28a86f8a3f3086038c7e329285fbfd0658d140024705c9570cd6a0aa",
+    "hub.py": "4079a645db267f743fb815721f2a4673188dcb7e00e130962e081dcbb9e12f2f",
     "keen-wg-check.service": "fd1c8b90338d50e2bbbc8c26cb792734b74e4ad21d745fec4c5df611b507f45a",
     "keen-wg-check.timer": "f8c1584aef10d7ccadcc00fabbb538cf9e72a2432e093f2ae465467365209b6c",
     "keen-wg-refresh.service": "bd7cdcb9ce50219393797335b547c99412941c32b1c23666952b9a0ddc8c152b",

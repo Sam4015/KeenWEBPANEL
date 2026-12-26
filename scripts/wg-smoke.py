@@ -183,7 +183,7 @@ def isolated_lan(hub, clients, net, key, public, peers):
         hub.verify_devices(devices, 51871, public)
         return hub.isolated_sync(net, 51871, request, public, devices, lan)["stats"]
 
-    for _ in range(2):
+    for cycle in range(2):
         hub.up(net, 51871, key, 2, lan)
         refresh()
         for i, enter in enumerate(clients):
@@ -197,13 +197,22 @@ def isolated_lan(hub, clients, net, key, public, peers):
         else:
             raise RuntimeError("Isolated handshake timeout")
         assert "via 192.0.2.2" in run("ip", "route", "get", lan)
+        destinations = [lan, lan]
+        if cycle:
+            destinations[1] = "172.20.44.254"
+            run(*clients[1], "ip", "address", "add", destinations[1] + "/32", "dev", "lo")
+            second = next(k for k, ip in peers.items() if ip == str(net[3]))
+            request["app_lan"] = {second: destinations[1]}
+            assert refresh()[second][0]  # address-only changes preserve handshake
+            assert destinations[1] not in run("wg", "show", devices[0], "allowed-ips")
+            assert destinations[1] + "/32" in run("wg", "show", devices[1], "allowed-ips")
         with ExitStack() as stack:
             connections = []
             for i, ns in enumerate(clients):
                 run("ping", "-c", "1", "-W", "2", str(net[i + 2]))
                 listener = stack.enter_context(subprocess.Popen([*ns, "python3", "-I", "-u", "-c", """
 import socket, sys
-with socket.create_server(("192.168.1.1", 2222)) as server:
+with socket.create_server((sys.argv[2], 2222)) as server:
     server.settimeout(10)
     print("ready")
     conn, peer = server.accept()
@@ -211,14 +220,14 @@ with socket.create_server(("192.168.1.1", 2222)) as server:
         assert peer[0] == "10.77.0.1"
         assert conn.recv(1024).startswith(b"GET / ")
         conn.sendall(f"HTTP/1.0 {sys.argv[1]} lab\\r\\n\\r\\n".encode())
-""", str(200 + i)], stdout=subprocess.PIPE, text=True))
+""", str(200 + i), destinations[i]], stdout=subprocess.PIPE, text=True))
                 assert listener.stdout.readline().strip() == "ready"
                 sock = stack.enter_context(socket.socket())
                 sock.settimeout(4)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, devices[i].encode() + b"\0")
                 sock.bind((str(net[1]), 0))
                 try:
-                    sock.connect((lan, 2222))
+                    sock.connect((destinations[i], 2222))
                 except OSError:
                     print("Failed on", devices[i], sock.getsockname())
                     print(run("ip", "route", "get", lan, "from", str(net[1]), "oif", devices[i]))
@@ -232,6 +241,11 @@ with socket.create_server(("192.168.1.1", 2222)) as server:
             for i in [1, 0]:
                 connections[i].sendall(b"GET / HTTP/1.0\r\n\r\n")
                 assert connections[i].recv(1024).startswith(f"HTTP/1.0 {200 + i}".encode())
+        if cycle:
+            del request["app_lan"]
+            assert refresh()[second][0]
+            assert destinations[1] not in run("wg", "show", devices[1], "allowed-ips")
+            print("Per-client Home address over the isolated tunnel OK")
         request["peers"] = {}
         assert refresh() == {}
         request["peers"] = peers.copy()

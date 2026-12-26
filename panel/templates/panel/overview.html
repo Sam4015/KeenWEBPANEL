@@ -2,7 +2,7 @@
 {% block title %}Обзор сети{% endblock %}
 {% block crumb %}Обзор{% endblock %}
 {% block content %}
-<header class="page-head"><h1>Обзор сети</h1></header>
+<header class="page-head" data-inventory="{{ inventory_revision }}"><h1>Обзор сети</h1></header>
 <section class="card hero summary-bar">
   <div class="row">{% include "panel/device.html" %}<div><h2>{{ active_count }} из {{ router_count }} онлайн</h2><small>Клиенты сети</small></div></div>
   <div class="row wrap"><span class="badge offline"><i></i>Офлайн · {{ offline_count }}</span><span class="badge unknown"><i></i>Нет данных · {{ unknown_count }}</span></div>

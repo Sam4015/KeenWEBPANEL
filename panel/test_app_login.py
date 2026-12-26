@@ -130,6 +130,73 @@ class AppLoginTests(TransactionTestCase):
         self.assertEqual(self.peer.apps.count(), 2)
         self.assertEqual(self.client.post(self.path + "add/", data, secure=True).status_code, 200)
 
+    @override_settings(WG_LAN_SLOTS=2)
+    def test_peer_home_address_and_preset_specific_login(self):
+        from .management.commands.check_status import normalize_interfaces
+        from .wg_transport import app_target
+        from .wireguard import application_lan
+        home = "172.20.44.254"
+        rci = self.router.connections.create(wg_peer=self.peer, name="Office", method="vpn",
+            endpoint="https://10.77.0.2:443", status="online",
+            interfaces_data=normalize_interfaces({"interface": {
+                "Bridge0": {"type": "Bridge", "address": home},
+                "Bridge1": {"type": "Bridge", "address": "192.168.2.1"},
+                "PPPoE0": {"type": "PPPoE", "address": "10.0.0.1"}}}))
+        for preset, modes in [("awg", ["manual", "awg", "awg_entware"]), ("hydra", ["manual", "hydra"])]:
+            page = self.client.get(self.path + "add/?preset=" + preset, secure=True)
+            form = page.context["form"]
+            self.assertEqual(form["lan_ip"].value(), home)
+            self.assertEqual([k for k, _ in form.fields["login_mode"].choices], modes)
+        data = dict(self.data, name="AWG Manager", port=2222, login_mode="awg_entware", lan_ip=home)
+        url = self.path + "add/?preset=awg"
+        with patch("panel.wg_views.enqueue") as queued:
+            self.assertEqual(self.client.post(url, data, secure=True).status_code, 302)
+            from .wg_views import reconcile_apps
+            queued.assert_called_once_with(reconcile_apps, self.peer.pk, True)
+        app = self.peer.apps.get()
+        self.assertEqual(app_target(app), "http://" + home + ":2222")
+        import json
+        from .wireguard import inventory, reconcile
+        with patch("panel.wireguard.socket.socket") as factory:
+            sock = factory.return_value.__enter__.return_value
+            sock.makefile.return_value.__enter__.return_value.readline.return_value = json.dumps(
+                {"public": KEY, "stats": {KEY: [0, 0, 0]}})
+            reconcile(inventory())
+            self.assertEqual(json.loads(sock.sendall.call_args.args[0])["app_lan"], {KEY: home})
+            read = sock.makefile.return_value.__enter__.return_value.readline
+            read.side_effect = ['{"error":"sync failed"}', read.return_value]
+            reconcile(inventory())
+            self.assertNotIn("app_lan", json.loads(sock.sendall.call_args.args[0]))
+            from .wireguard import HubError
+            read.side_effect = ['{"error":"hub sync failed"}']
+            with self.assertRaises(HubError):
+                reconcile(inventory())
+        edit = f"{self.path}{app.pk}/"
+        self.assertNotContains(self.client.get(edit, secure=True), "HydraRoute")
+        self.assertIn("login_mode", self.client.post(edit, dict(data, login_mode="hydra"),
+                                                     secure=True).context["form"].errors)
+        # Changing the home address never moves saved credentials.
+        rci.interfaces_data = normalize_interfaces([{"id": "Home", "address": "10.66.2.1/24"}])
+        rci.save()
+        self.assertEqual(application_lan(self.peer), "10.66.2.1")
+        with self.assertRaises(OSError):
+            app_target(app)
+        self.assertIn("password", self.client.post(edit, dict(data, lan_ip="10.66.2.1", login="", password=""),
+                                                    secure=True).context["form"].errors)
+        with patch("panel.wg_views.enqueue") as queued:
+            self.assertEqual(self.client.post(edit + "delete/", {"confirm": "delete"}, secure=True).status_code, 302)
+            queued.assert_called_once_with(reconcile_apps, self.peer.pk, True)
+        for invalid in ("10.77.0.1", "127.0.0.1", "8.8.8.8", "169.254.169.254", "192.168.2.0/24"):
+            rci.interfaces_data = [{"name": "Home", "ipv4": invalid}]
+            self.assertEqual(application_lan(self.peer), "")
+        rci.interfaces_data = [{"name": "Home", "ipv4": home}, {"name": "Bridge0", "ipv4": "10.66.2.1"}]
+        self.assertEqual(application_lan(self.peer), "")
+
+    def test_entware_denial_explains_the_reason_without_retry(self):
+        app = self.create(login_mode="awg_entware")
+        for failure in ("weak", "not-enabled", "limited", "denied"):
+            async_to_sync(self.exercise)(app, *self.ticket(app), failure=failure)
+
     def test_server_login(self):
         for port, mode in enumerate(["basic", "awg", "awg_entware", "hydra"], 4120):
             with self.subTest(mode=mode):
@@ -159,6 +226,9 @@ class AppLoginTests(TransactionTestCase):
             if req.path == login_path:
                 if failure == "redirect":
                     raise web.HTTPFound("http://10.77.0.3/deny")
+                if failure in ("weak", "not-enabled", "limited"):
+                    return web.json_response({"code": "WEAK_PASSWORD", "message": PASSWORD},
+                                             status={"weak": 403, "not-enabled": 503, "limited": 429}[failure])
                 if failure == "denied":
                     return web.Response(status=401, text=PASSWORD)
                 if failure == "bad-json":
@@ -214,6 +284,9 @@ class AppLoginTests(TransactionTestCase):
                                                      headers=auth)).status, 403)
                 if failure:
                     self.assertEqual(entry.status, 502)
+                    if mode == "awg_entware":
+                        self.assertIn({"weak": "слабый пароль", "limited": "ограничил",
+                                       "not-enabled": "не может проверить", "denied": "отклонил"}[failure], text)
                     self.assertNotIn(AUTH, entry.cookies)
                     self.assertEqual(len(requests), 0 if failure == "corrupt" else 1)
                     return

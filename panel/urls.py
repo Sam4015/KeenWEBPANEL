@@ -1,4 +1,5 @@
 from collections import Counter
+from hashlib import sha256
 from datetime import timedelta
 import json
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from django.http import HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_POST
 from .forms import AccountPasswordForm, ClientCreateForm, ConnectionForm, PanelAccessForm, PanelForm, RouterDomainForm, RouterForm, RouterNameForm
@@ -67,10 +69,20 @@ def change_password(request):
     return render(request, "panel/form.html", {"title": "Изменение пароля", "form": form, "forced": request.user.must_change_password})
 
 
+def current_routers(owner):
+    # A pending cleanup still needs its tunnel, but is no longer a client.
+    return Router.objects.filter(owner=owner).exclude(wg__deleting=True)
+
+
+def inventory_revision(ids):
+    return sha256(repr(sorted(ids)).encode()).hexdigest()[:20]
+
+
 @must_rotate
+@never_cache
 def overview(request):
     routers = list(
-        Router.objects.filter(owner=request.user)
+        current_routers(request.user)
         .select_related("wg").prefetch_related("connections")
         .order_by("name")
     )
@@ -137,6 +149,7 @@ def overview(request):
     ])
     model_chart = chart("Модели роутеров", model_counts)
     return render(request, "panel/overview.html", {
+        "inventory_revision": inventory_revision(r.pk for r in routers),
         "router_count": len(routers),
         "active_count": status_counts["Онлайн"],
         "offline_count": status_counts["Офлайн"],
@@ -155,12 +168,18 @@ def router_list(request):
 
 
 @must_rotate
+@never_cache
 def clients(request):
+    active = current_routers(request.user)
+    deleting = WireGuardPeer.objects.filter(router__owner=request.user, deleting=True)
     if request.headers.get("Accept") == "application/json":
-        deleting = WireGuardPeer.objects.filter(router__owner=request.user, deleting=True)
-        return JsonResponse({"deleting": list(deleting.values_list("router_id", flat=True))},
-                            headers={"Cache-Control": "private, no-store"})
-    routers = Router.objects.filter(owner=request.user).select_related("wg", "wireguardlease").prefetch_related(
+        pending = list(deleting.values_list("router_id", "firewall_checked_at"))
+        return JsonResponse({
+            "deleting": [pk for pk, _ in pending],
+            "paused": [pk for pk, checked in pending if checked],
+            "revision": inventory_revision(active.values_list("pk", flat=True)),
+        })
+    routers = active.select_related("wg", "wireguardlease").prefetch_related(
         "connections", "wg__apps")
     client_panels = {}
     for panel in PanelLink.objects.filter(owner=request.user, router__in=routers).select_related("router"):
@@ -168,6 +187,8 @@ def clients(request):
 
     clients = [client_summary(router, client_panels.get(router.pk, [])) for router in routers]
     return render(request, "panel/clients.html", {
+        "inventory_revision": inventory_revision(r.pk for r in routers),
+        "pending_removals": deleting.select_related("router"),
         "removals": RemovalNotice.objects.filter(
             owner=request.user, created_at__gte=timezone.now() - timedelta(minutes=15)).order_by("-pk"),
         "clients": clients, "update_count": sum(bool(item["updates"]) for item in clients),
@@ -265,7 +286,6 @@ def router_delete(request, pk):
     if peer:
         wg_firewall.sync_firewalls(peer.pk)
         if WireGuardPeer.objects.filter(pk=peer.pk).exists():
-            messages.warning(request, "Ожидаем подтверждения от хаба. Панель повторит удаление автоматически.")
             return redirect("clients")
     if not cleanup:
         messages.success(request, f"Клиент «{router.name}» и его данные удалены.", extra_tags="client-removed")

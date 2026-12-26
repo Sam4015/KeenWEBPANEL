@@ -16,19 +16,20 @@ from django.conf import settings
 from django.utils import timezone
 
 from .models import Connection, DOMAIN_RE, LocalApp
-from .wireguard import HubError, network, slot
+from .wireguard import HubError, application_lan, network, slot
 
 
-def target(peer, scheme, port, lan_ip=""):
+def target(peer, scheme, port, lan_ip="", *, application=False):
     net = network()
     if (not settings.WG_ENDPOINT or not peer.enabled or not peer.registered
             or not net[1] < ip_address(peer.ip) < net.broadcast_address
             or scheme not in ("http", "https") or not 1 <= port <= 65535):
         raise OSError("WireGuard target unavailable")
-    if lan_ip and (not settings.WG_LAN_SLOTS or lan_ip != settings.WG_LAN_IP):
-        raise OSError("Unregistered LAN target")
     try:
         slot(peer.ip)
+        if lan_ip and (not settings.WG_LAN_SLOTS or
+                       lan_ip != (application_lan(peer) if application else settings.WG_LAN_IP)):
+            raise OSError("Unregistered LAN target")
     except HubError:
         raise OSError("Invalid WireGuard slot") from None
     return f"{scheme}://{lan_ip or peer.ip}:{port}"
@@ -87,7 +88,7 @@ def router_autologin(peer):
 
 
 def app_target(app):
-    address = target(app.peer, app.scheme, app.port, app.lan_ip)
+    address = target(app.peer, app.scheme, app.port, app.lan_ip, application=app.login_mode not in ROUTER_MODES)
     if app.login_mode not in ROUTER_MODES:
         return address
     url = router_endpoint(app.peer)

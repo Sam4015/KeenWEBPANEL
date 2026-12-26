@@ -382,13 +382,11 @@ def _interface_records(data):
         if isinstance(nested, dict):
             if any(key in nested for key in ("id", "interface-name", "interface_name")):
                 return [nested]
-            values = list(nested.values())
-            if values and all(isinstance(item, dict) for item in values):
-                return values
+            if nested and all(isinstance(item, dict) for item in nested.values()):
+                return [{"id": key, **item} for key, item in nested.items()]
 
-    values = list(data.values())
-    if values and all(isinstance(item, dict) for item in values):
-        return values
+    if data and all(isinstance(item, dict) for item in data.values()):
+        return [{"id": key, **item} for key, item in data.items()]
     return []
 
 
@@ -446,6 +444,9 @@ def normalize_interfaces(data):
             "uptime_seconds": uptime,
             "uptime_display": _interface_uptime(uptime),
             "rci_id": str(item.get("id") or name)[:120],
+            **({"ipv4": item["address"]} if isinstance(item.get("address"), str)
+               and len(item["address"]) <= 18 and
+               {str(item.get("id", "")).casefold(), name.casefold()} & {"home", "bridge0"} else {}),
             "link_mbps": _number(item.get("speed")) if link != "down" else None,
         })
     return interfaces

@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from urllib.request import Request
 
 from .models import WanDeny
@@ -142,7 +142,13 @@ class RouterACL:
         if len(devices) != 1 or not re.fullmatch(r"Wireguard[0-9]{1,5}", devices[0] or "", re.I | re.ASCII):
             raise FirewallError("Не найден единственный интерфейс WireGuard с VPN IP роутера.")
         self.device = devices[0]
-        self.addresses = [r.get("address") for r in records]
+        self.management = (url.hostname, url.port)
+        self.addresses = []
+        for record in records:
+            try:
+                self.addresses.append(str(IPv4Interface(str(record.get("address"))).ip))
+            except ValueError:
+                continue
         self.peer = peer
         self.state = self.snapshot()
 
@@ -183,7 +189,8 @@ class RouterACL:
 
     def confirmed(self, destination, port):
         try:
-            target(self.peer, "http", port, "" if destination == self.peer.ip else destination)
+            target(self.peer, "http", port, "" if destination == self.peer.ip else destination,
+                   application=(destination, port) != self.management)
         except (ValueError, OSError, HubError):
             return False
         return self.addresses.count(destination) == 1

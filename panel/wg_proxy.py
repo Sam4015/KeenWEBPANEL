@@ -165,7 +165,7 @@ async def probe(app):
     if not app.peer.registered:
         return ProbeResult(False, "Подключение не зарегистрировано на хабе.")
     try:
-        url = app_target(app)
+        url = await sync_to_async(app_target)(app)
     except (OSError, ValueError, HubError):
         return ProbeResult(False, "Проверьте адрес приложения, порт и настройки хаба.")
     try:
@@ -340,8 +340,8 @@ async def gateway(request):
         return web.Response(status=502, headers=SECURITY, text=(
             "Сертификат HTTPS не прошёл проверку. Проверьте доступ к роутеру в карточке клиента."
         ))
-    except LoginError:
-        return web.Response(status=502, headers=SECURITY, text=(
+    except LoginError as error:
+        return web.Response(status=502, headers=SECURITY, text=error.hint or (
             "Не удалось войти в приложение. Проверьте способ входа, логин и пароль в карточке роутера."
         ))
     except asyncio.TimeoutError:

@@ -2,10 +2,16 @@
 {% block title %}Клиенты{% endblock %}
 {% block crumb %}Клиенты{% endblock %}
 {% block content %}
-<header class="page-head">
+<header class="page-head" data-inventory="{{ inventory_revision }}">
   <h1>Клиенты <span class="count">{{ clients|length }}</span></h1>
   {% if clients %}<label class="search"><svg><use href="#i-search"/></svg><input type="search" aria-label="Поиск клиентов" placeholder="Имя или модель" data-search></label>{% endif %}
 </header>
+{% for peer in pending_removals %}
+  <div class="notice" role="status" data-deleting="{{ peer.router_id }}"{% if peer.firewall_checked_at %} data-paused{% endif %}>
+    <strong>{{ peer.router.name }}</strong> · {% if peer.firewall_checked_at %}Удаление приостановлено. Панель повторит попытку автоматически.{% else %}Завершаем удаление…{% endif %}
+    <a href="{% url 'router' peer.router_id %}">Подробности</a>
+  </div>
+{% endfor %}
 {% for receipt in removals %}
   <div class="notice removal-receipt {% if receipt.result == 'confirmed' %}success{% else %}warning{% endif %}" role="status">
     <form method="post" action="{% url 'dismiss_removal' receipt.pk %}" data-dismiss-removal>
@@ -25,11 +31,6 @@
   {% for item in clients %}
   {% with router=item.router %}
   <article class="client-row" role="row" data-client="{{ router.name }} {{ item.device_model }}">
-    {% if item.peer.deleting %}
-    <div role="cell"><a href="{% url 'router' router.pk %}"><strong>{{ router.name }}</strong><small>Удаление выполняется</small></a></div>
-    <div role="cell" class="removal-note" data-deleting="{{ router.pk }}">{{ item.peer.firewall_message }}</div>
-    <div role="cell" class="row-actions"><a class="secondary" href="{% url 'router' router.pk %}">Подробности</a></div>
-    {% else %}
     <div role="cell">
       <a class="row" href="{% url 'router' router.pk %}">
         <span class="client-row-avatar {{ item.status }}" aria-label="{{ item.status_label }}">{{ router.name|first|upper }}</span>
@@ -65,7 +66,6 @@
       </dialog>
       {% endif %}
     </div>
-    {% endif %}
   </article>
   {% endwith %}
   {% endfor %}

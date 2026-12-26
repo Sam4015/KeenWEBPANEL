@@ -148,6 +148,20 @@ class FirewallTests(TestCase):
         link.save()
         self.assertEqual(self.client.get(url, secure=True).status_code, 404)
 
+    def test_discovered_home_application_needs_current_rci_confirmation(self):
+        from .management.commands.check_status import normalize_interfaces
+        home = "192.168.42.254"
+        self.devices[1]["address"] = home + "/24"
+        self.rci.interfaces_data = normalize_interfaces(self.devices)
+        self.rci.save(update_fields=["interfaces_data"])
+        self.app(2222, address=home)
+        self.toggle()
+        self.sync()
+        self.assertEqual(self.peer.permits.get().destination, home)
+        self.devices[1]["address"] = "192.168.42.253"
+        self.sync()
+        self.assertFalse(self.peer.permits.exists())
+
     def test_read_only_app_diagnostic_does_not_disclose_config_or_modify_rules(self):
         from scripts.diagnose_wg_app import diagnose
         from .wg_proxy import ProbeResult
@@ -306,8 +320,9 @@ class FirewallTests(TestCase):
 
     def test_reconcile_after_post_before_probe_and_no_two_minute_rci_poll(self):
         self.toggle()
-        def execute(task, peer_id):
-            task(peer_id)
+        def execute(task, peer_id, update_addresses):
+            self.assertFalse(update_addresses)
+            task(peer_id, update_addresses)
 
         with patch("panel.wg_views.enqueue", side_effect=execute), patch("panel.wg_views.refresh_apps") as health:
             with self.captureOnCommitCallbacks(execute=True):

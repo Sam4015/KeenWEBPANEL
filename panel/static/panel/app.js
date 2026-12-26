@@ -52,12 +52,23 @@ document.querySelectorAll("select[data-wg-login]").forEach(mode=>{
   const fields = ["login", "password"].map(key=>mode.form.elements.namedItem(key));
   function showLogin() {
     const manual = mode.value === "manual";
+    const hint = mode.form.querySelector("[data-login-hint]");
+    if (hint) hint.textContent = ({
+      manual: "Приложение откроется в браузере. Введите данные на его странице, если оно их запросит.",
+      awg: "Укажите логин и пароль от веб-интерфейса роутера. Их получит AWG Manager.",
+      awg_entware: "Нужна отдельная учётная запись Entware, обычно root. Проверьте, что этот способ есть на странице входа AWG Manager.",
+      hydra: "Используйте логин и пароль от HydraRoute."
+    })[mode.value] || "Используйте данные HTTP Basic этого приложения.";
+    fields[0].placeholder = ({awg: "admin", awg_entware: "root"})[mode.value] || "";
     for (const field of fields) {
       field.disabled = manual;
       field.closest("p").hidden = manual;
     }
   }
-  mode.addEventListener("change", showLogin);
+  mode.addEventListener("change", () => {
+    for (const field of fields) field.value = "";
+    showLogin();
+  });
   showLogin();
 });
 
@@ -279,26 +290,41 @@ document.querySelectorAll("[data-dismiss-removal]").forEach(form => {
   if (success) setTimeout(dismiss, 5000);
 });
 
+const inventory = document.querySelector("[data-inventory]");
 const deleting = [...document.querySelectorAll("[data-deleting]")];
-if (deleting.length) {
+if (inventory || deleting.length) {
   const clients = document.querySelector("main").dataset.clientsUrl;
-  async function checkRemoval() {
-    if (!document.hidden && !document.querySelector("dialog[open]")) {
-      try {
-        const response = await fetch(clients, {headers: {Accept: "application/json"}, cache: "no-store",
-          credentials: "same-origin", mode: "same-origin", redirect: "error"});
-        if (response.ok) {
-          const pending = (await response.json()).deleting;
-          if (deleting.some(row => !pending.includes(Number(row.dataset.deleting)))) {
-            location.replace(clients);
-            return;
-          }
-        }
-      } catch { /* The background job continues even if a poll fails. */ }
+  let checking = false, timer;
+  async function checkInventory() {
+    if (checking) return;
+    clearTimeout(timer);
+    if (document.hidden) return;
+    checking = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      if (document.querySelector("dialog[open]")) return;
+      const response = await fetch(clients, {headers: {Accept: "application/json"}, cache: "no-store",
+        credentials: "same-origin", mode: "same-origin", redirect: "error", signal: controller.signal});
+      if (!response.ok) return;
+      const {deleting: pending, paused = [], revision} = await response.json();
+      if (document.hidden || document.querySelector("dialog[open]")) return;
+      if (deleting.some(row => !pending.includes(Number(row.dataset.deleting)))) {
+        location.replace(clients);
+      } else if ((inventory && revision && inventory.dataset.inventory !== revision) ||
+                 deleting.some(row => row.hasAttribute("data-paused") !== paused.includes(Number(row.dataset.deleting)))) {
+        location.reload();
+      }
+    } catch { /* Retry when the tab is visible or the server is back. */ }
+    finally {
+      clearTimeout(timeout);
+      checking = false;
+      if (!document.hidden) timer = setTimeout(checkInventory, deleting.length ? 4000 : 60000);
     }
-    setTimeout(checkRemoval, 8000);
   }
-  setTimeout(checkRemoval, 3000);
+  document.addEventListener("visibilitychange", checkInventory);
+  window.addEventListener("pageshow", event => { if (event.persisted) checkInventory(); });
+  timer = setTimeout(checkInventory, deleting.length ? 1500 : 60000);
 }
 
 document.querySelector("#client-delete form")?.addEventListener("submit", event => {

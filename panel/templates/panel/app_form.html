@@ -55,21 +55,22 @@
       <a class="app-alt" href="{% url 'wg_app_add' peer.router_id %}?preset=custom">Указать адрес и порт вручную</a>
     {% endif %}
   {% else %}
-    <details class="app-extra"{% if link or form.errors or preset == "custom" %} open{% endif %}>
-      <summary>Название, адрес и порт{% if preset != "custom" %}<small data-target-preview data-ip="{{ peer.ip }}">{{ form.scheme.value|upper }} · {{ form.lan_ip.value|default:peer.ip }}:{{ form.port.value }}</small>{% endif %}</summary>
+    {% if form.stale_address %}<p class="notice warning">Прежний адрес недоступен. Проверьте новый адрес перед сохранением. Для автовхода введите данные заново.</p>{% endif %}
+    <details class="app-extra"{% if link or form.stale_address or form.name.errors or form.lan_ip.errors or form.scheme.errors or form.port.errors or preset == "custom" %} open{% endif %}>
+      <summary>Подключение{% if preset != "custom" %}<small data-target-preview data-ip="{{ peer.ip }}">{{ form.scheme.value|upper }} · {{ form.lan_ip.value|default:peer.ip }}:{{ form.port.value }}</small>{% endif %}</summary>
       {% for field in form %}{% if field.name == "name" or field.name == "lan_ip" or field.name == "scheme" or field.name == "port" %}
         <p>{{ field.label_tag }} {{ field }}{% if field.help_text %}<span class="helptext" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</span>{% endif %}</p>{{ field.errors }}
       {% endif %}{% endfor %}
     </details>
-    <p><label for="{{ form.login_mode.id_for_label }}">Как входить</label>{{ form.login_mode }}</p>{{ form.login_mode.errors }}
-    {% if preset == "awg" %}<p class="app-intro">Для автовхода выберите ту же учётную запись, что и на экране входа AWG Manager.</p>{% endif %}
+    <p><label for="{{ form.login_mode.id_for_label }}">Вход{% if preset == "awg" %} в AWG Manager{% elif preset == "hydra" %} в HydraRoute{% endif %}</label>{{ form.login_mode }}</p>{{ form.login_mode.errors }}
+    <small data-login-hint>Для ручного входа данные не нужны.</small>
     <p>{{ form.login.label_tag }} {{ form.login }}{% if form.login.help_text %}<span class="helptext" id="app_login_helptext">{{ form.login.help_text }}</span>{% endif %}</p>{{ form.login.errors }}
     <p>{{ form.password.label_tag }} {{ form.password }}<span class="helptext">Сервер сохранит данные в зашифрованном виде и передаст их этому приложению через WireGuard.</span></p>{{ form.password.errors }}
-    {% if form.instance.encrypted_credentials %}<small>Отключение автовхода удалит сохранённый логин и пароль.</small>{% endif %}
+    {% if form.instance.encrypted_credentials %}<small>При переходе на ручной вход панель удалит сохранённые данные.</small>{% endif %}
   {% endif %}
   {% if preset != "keenetic" or form.endpoint %}
     {% if link %}<label class="app-toggle"><input type="checkbox" name="confirm_target" value="yes" required><span>Адрес и порт проверены<small>Они относятся к приложению на роутере «{{ peer.router.name }}».</small></span></label>{% endif %}
-    {% if peer.firewall_enabled %}<p class="app-intro">Панель запросит доступ к этому порту в межсетевом экране роутера.</p>{% endif %}
+    {% if peer.firewall_enabled %}<p class="app-intro">Панель настроит правило доступа для хаба.</p>{% endif %}
     <button class="primary" type="submit">{% if editing %}Сохранить{% elif preset == "keenetic" %}Добавить Keenetic{% else %}Добавить приложение{% endif %}</button>
   {% endif %}
 </form>

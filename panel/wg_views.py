@@ -31,7 +31,7 @@ from .wg_health import enqueue, enqueue_checks, refresh_apps, status_data
 from .wg_transport import (DEVICE_NAME, HTTPPolicyDenied, HTTPUnavailable, ROUTER_MODES, SNI_MESSAGES, app_target, auto_endpoint,
                            choose_access, initial_tls, lan_address, read_peer_pin, router_autologin, router_endpoint, router_lan,
                            tls_diagnostic, valid_pin)
-from .wireguard import HubError, client_config, network, slot, synchronize
+from .wireguard import HubError, application_lan, client_config, synchronize
 
 
 def proxy_enabled():
@@ -63,20 +63,30 @@ def entry_problem(request, app):
     except (OSError, ValueError, HubError):
         if app.login_mode in ROUTER_MODES:
             return "Параметры управления изменились. Сохраните настройки Keenetic заново."
-        return "Проверьте адрес приложения и настройки хаба."
+        return "Проверьте адрес приложения в его настройках. Домашний адрес роутера мог измениться."
     return ""
 
 
-def reconcile_apps(peer_id):
+def reconcile_apps(peer_id, update_addresses):
+    if update_addresses:
+        try:
+            synchronize()
+        except HubError:
+            # Periodic hub sync will retry. Do not delay rule revocation.
+            pass
     sync_firewalls(peer_id)
     refresh_apps(peer_id)
 
 
-def apps_changed(request, peer, app_id=None):
-    if peer.firewall_enabled or peer.permits.exists():
+def apps_changed(request, peer, app_id=None, *, old_lan=""):
+    update_addresses = old_lan not in ("", settings.WG_LAN_IP) or bool(
+        app_id and peer.apps.filter(pk=app_id).exclude(lan_ip__in=["", settings.WG_LAN_IP]).exists())
+    rules = peer.firewall_enabled or peer.permits.exists()
+    if rules:
         pending(peer)
+    if rules or update_addresses:
         # Dispatch only after the POST releases the per-peer lock.
-        request.wg_rules_peer = peer.pk
+        request.wg_rules_task = (peer.pk, update_addresses)
     elif app_id is not None:
         transaction.on_commit(lambda: enqueue_checks(peer.pk, app_id))
 
@@ -93,9 +103,9 @@ def serialized(view):
             login = login_lock(router.wg.pk) if view.__name__ in ("access", "rci") else nullcontext()
             with login, peer_lock(router.wg.ip):
                 response = view(request, pk, *args, **kwargs)
-            peer_id = getattr(request, "wg_rules_peer", None)
-            if peer_id:
-                transaction.on_commit(lambda: enqueue(reconcile_apps, peer_id))
+            task_args = getattr(request, "wg_rules_task", None)
+            if task_args:
+                transaction.on_commit(lambda: enqueue(reconcile_apps, *task_args))
             return response
         except (FirewallError, LoginBusy) as exc:
             messages.error(request, str(exc))
@@ -127,7 +137,7 @@ def firewall(request, router, enable, *, add_http_guard=False):
     peer.firewall_message = ("Ожидается фоновая проверка." if enable else
                              "Ожидается отзыв разрешений." if peer.permits.exists() else "Управляемых правил нет.")
     peer.save(update_fields=fields)
-    request.wg_rules_peer = peer.pk
+    request.wg_rules_task = (peer.pk, False)
     if add_http_guard:
         return redirect(reverse("router", args=[router.pk]) + "?setup=wg#wg-firewall")
     return redirect("router", pk=router.pk)
@@ -616,43 +626,53 @@ class AppForm(forms.ModelForm):
         help_texts = {"login_mode": "Выберите способ входа только для доверенного сервиса. "
                                     "При открытии сервер передаст ему сохранённые данные через WireGuard."}
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, preset="", **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["login_mode"].choices = [
-            (key, label) for key, label in LocalApp.LoginMode.choices if key not in ROUTER_MODES
-        ]
+        mode = LocalApp.LoginMode
+        choices = [(mode.MANUAL, "Войти в самом приложении")]
+        if preset == "awg":
+            choices += [(mode.AWG, "Автовход через Keenetic"), (mode.AWG_ENTWARE, "Автовход через Entware")]
+        elif preset == "hydra":
+            choices.append((mode.HYDRA, "Автовход в HydraRoute"))
+        else:
+            choices += [(key, label) for key, label in mode.choices if key not in (*ROUTER_MODES, mode.MANUAL)]
+        # Keep a previously saved Basic profile editable without offering
+        # unrelated application protocols to new AWG/Hydra users.
+        if self.instance.login_mode == mode.BASIC and preset in ("awg", "hydra"):
+            choices.append((mode.BASIC, "HTTP Basic (сохранённый вход)"))
+        self.fields["login_mode"].choices = choices
         address = self.fields["lan_ip"]
-        address.choices = [("", f"VPN · {self.instance.peer.ip}")]
-        if settings.WG_LAN_SLOTS:
-            try:
-                slot(self.instance.peer.ip)
-            except HubError as exc:
-                address.help_text = str(exc)
-            else:
-                address.choices += [(settings.WG_LAN_IP, f"LAN · {settings.WG_LAN_IP}")]
-                address.help_text = f"Проверьте, что сеть {network()} доступна через WireGuard."
-        else:
-            address.help_text = "Для доступа по LAN IP включите изоляцию на хабе."
-        if self.instance.peer.firewall_enabled:
-            self.fields["port"].help_text += (
-                " После сохранения панель запросит доступ к этому TCP-порту только с IP хаба через WireGuard."
-            )
-        else:
-            self.fields["port"].help_text += " Разрешите порт вручную или включите управление правилами в карточке."
+        peer = self.instance.peer
+        address.choices = [("", f"Адрес туннеля · {peer.ip}")]
+        try:
+            self.lan = application_lan(peer)
+        except HubError as exc:
+            self.lan = ""
+            address.help_text = str(exc)
+        if self.lan:
+            address.choices += [(self.lan, f"Домашняя сеть · {self.lan}")]
+            address.help_text = "Оба адреса доступны через WireGuard. Выберите адрес туннеля, если приложение слушает только на нём."
+        elif not address.help_text:
+            address.help_text = "Используем адрес туннеля. Для домашней сети нужен один подтверждённый адрес и изоляция на хабе."
+        self.stale_address = bool(self.instance.lan_ip and self.instance.lan_ip != self.lan)
+        if self.stale_address:
+            self.initial["lan_ip"] = self.lan
+        if self.instance._state.adding and preset in ("awg", "hydra"):
+            name, port = ("AWG Manager", 2222) if preset == "awg" else ("HydraRoute", 2000)
+            self.initial.update(name=name, port=port, scheme="http", lan_ip=self.lan)
         if self.is_bound and "lan_ip" not in self.data:
             self.data = self.data.copy()
-            self.data["lan_ip"] = self.instance.lan_ip
+            self.data["lan_ip"] = self.initial.get("lan_ip") or ""
         # Forms opened before the upgrade did not include a login mode.
         if self.is_bound and "login_mode" not in self.data:
             self.data = self.data.copy()
             self.data["login_mode"] = self.instance.login_mode
-        if self.instance.encrypted_credentials:
+        if self.instance.encrypted_credentials and not self.stale_address:
             self.fields["login"].help_text = (
-                "Данные сохранены. Оставьте оба поля пустыми, чтобы сохранить их. "
-                "«Без автовхода» удалит их."
+                "Оставьте оба поля пустыми, чтобы сохранить прежние данные."
             )
         self.port_defaults = {}
-        if self.instance._state.adding:
+        if self.instance._state.adding and preset not in ("awg", "hydra"):
             self.port_defaults = {"HydraRoute": 2000, "HydraRoute Neo": 2000, "AWG Manager": 2222}
             self.fields["name"].widget.attrs["list"] = "wg-app-ports"
             self.fields["name"].help_text = "Выберите приложение из списка или введите своё название."
@@ -683,7 +703,7 @@ class AppForm(forms.ModelForm):
                 self.add_error("password", "Укажите пароль приложения.")
         elif not self.instance.encrypted_credentials:
             self.add_error("password", "Для автовхода нужны логин и пароль приложения.")
-        elif {"lan_ip", "scheme", "port", "login_mode"}.intersection(self.changed_data):
+        elif self.stale_address or {"lan_ip", "scheme", "port", "login_mode"}.intersection(self.changed_data):
             self.add_error("password", "Для нового адреса или способа входа заново введите логин и пароль.")
         return data
 
@@ -705,6 +725,7 @@ class AppForm(forms.ModelForm):
 def app_edit(request, pk, app_pk=None):
     peer = get_object_or_404(WireGuardPeer, router__owner=request.user, router_id=pk)
     app = get_object_or_404(peer.apps, pk=app_pk) if app_pk else LocalApp(peer=peer)
+    old_lan = app.lan_ip
     preset = request.GET.get("preset", "")
     link = None
     if not app_pk and "from_link" in request.GET:
@@ -729,14 +750,7 @@ def app_edit(request, pk, app_pk=None):
                 return redirect("wg_app_edit", pk=pk, app_pk=existing.pk)
         form = RouterShortcutForm(post, instance=app, auto_id="app_%s")
     else:
-        form = AppForm(post, instance=app, auto_id="app_%s")
-        if preset in ("awg", "hydra") and not app_pk:
-            name, port = ("AWG Manager", 2222) if preset == "awg" else ("HydraRoute", 2000)
-            addresses = form.fields["lan_ip"].choices
-            form.initial.update(name=name, port=port, scheme="http", lan_ip=addresses[-1][0])
-            modes = [("awg_entware", "Автовход · Entware"), ("awg", "Автовход · Keenetic")] if preset == "awg" else [
-                ("hydra", "Входить автоматически")]
-            form.fields["login_mode"].choices = [("manual", "Без автовхода"), *modes]
+        form = AppForm(post, instance=app, auto_id="app_%s", preset=preset)
     if link:
         form.initial["name"] = link.name or link.domain[:100]
     if link and request.method == "POST" and request.POST.get("confirm_target") != "yes":
@@ -751,7 +765,7 @@ def app_edit(request, pk, app_pk=None):
                 form.save()
                 if preset == "keenetic":
                     Connection.objects.filter(wg_peer=peer).update(wg_quick_login=False)
-                apps_changed(request, peer, app.pk)
+                apps_changed(request, peer, app.pk, old_lan=old_lan)
             return redirect("router", pk=pk)
         except IntegrityError:
             form.add_error(None, "Этот адрес уже добавлен. Откройте настройки существующего приложения.")
@@ -791,7 +805,7 @@ def app_action(request, pk, app_pk, operation):
     if operation == "delete" and request.POST.get("confirm") == operation:
         with transaction.atomic():
             app.delete()
-            apps_changed(request, app.peer)
+            apps_changed(request, app.peer, old_lan=app.lan_ip)
         return redirect("router", pk=pk)
     if operation != "open":
         return HttpResponseBadRequest("Подтвердите действие.")

@@ -16,7 +16,24 @@ SESSION_MODES = {Mode.AWG, Mode.AWG_ENTWARE, Mode.HYDRA, Mode.ROUTER_AUTO}
 
 
 class LoginError(Exception):
-    """Do not propagate upstream messages, cookies or credentials to the browser."""
+    """Only allow panel-generated, non-sensitive diagnostics in the browser."""
+    hint = ""
+
+    @classmethod
+    def awg(cls, method, status, code=""):
+        error = cls()
+        account = "Entware" if method == Mode.AWG_ENTWARE else "Keenetic"
+        if status == 429:
+            error.hint = "AWG Manager временно ограничил вход. Подождите несколько минут."
+        elif status == 401:
+            error.hint = f"AWG Manager отклонил логин или пароль {account}. Проверьте данные в настройках приложения."
+        elif status == 503:
+            error.hint = f"AWG Manager не может проверить учётную запись {account}. Проверьте доступность службы."
+        elif status == 403 and method == Mode.AWG_ENTWARE and code == "WEAK_PASSWORD":
+            error.hint = "AWG Manager отклонил слабый пароль Entware. Смените его в Entware и обновите данные приложения."
+        else:
+            error.hint = f"AWG Manager не подтвердил вход через {account}. Проверьте поддержку этого способа в приложении."
+        return error
 
 
 def binding(app):
@@ -163,6 +180,15 @@ async def login(client, route, response):
     async with client.post(route.upstream + path, headers=headers, allow_redirects=False,
                            timeout=12, **payload) as result:
         if result.status != 200:
+            if route.mode in (Mode.AWG, Mode.AWG_ENTWARE):
+                detail = {}
+                if result.status == 403 and result.content_type == "application/json":
+                    try:
+                        detail = await login_data(result)
+                    except LoginError:
+                        pass
+                code = detail.get("code") if isinstance(detail, dict) else ""
+                raise LoginError.awg(route.mode, result.status, code)
             raise LoginError()
         data = await login_data(result)
         if not isinstance(data, dict) or data.get("success") is not True:

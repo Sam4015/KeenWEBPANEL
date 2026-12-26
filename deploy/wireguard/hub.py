@@ -192,31 +192,58 @@ def verify_devices(devices, port, public):
 
 
 def isolated_sync(net, port, request, public, devices, lan):
-    if (set(request) != {"network", "port", "peers", "slots", "lan"}
+    if (set(request) - {"app_lan"} != {"network", "port", "peers", "slots", "lan"}
             or request["network"] != str(net) or request["port"] != port
             or request["slots"] != len(devices) or request["lan"] != lan):
         raise ValueError("LAN configuration mismatch")
     run("nft", "list", "table", "inet", TABLE)
     ips = {str(net[i + 2]): dev for i, dev in enumerate(devices)}
-    desired = {ips[ip]: key for key, ip in config(net, public, request["peers"]).items()}
+    peers = config(net, public, request["peers"])
+    extra = request.get("app_lan", {})
+    if not isinstance(extra, dict) or extra.keys() - peers.keys():
+        raise ValueError("Invalid application mapping")
+
+    def private_host(value):
+        if not isinstance(value, str) or str(IPv4Address(value)) != value or value == lan:
+            raise ValueError("Invalid application IP")
+        layout(net, port, len(devices), value)  # RFC1918 outside the WireGuard pool
+        return value
+
+    desired = {ips[ip]: (key, "") for key, ip in peers.items()}
+    if extra:
+        routes = [IPv4Network(r["dst"], strict=False)
+                  for r in json.loads(run("ip", "-j", "-4", "route", "show", "table", "all"))
+                  if r.get("dst", "default") not in ("default", "0.0.0.0/0")]
+        for key, value in extra.items():
+            address = IPv4Address(private_host(value))
+            # A conflict disables this destination only. Other clients and
+            # revocations must continue to synchronize.
+            if not any(address in route for route in routes):
+                desired[ips[peers[key]]] = (key, value)
 
     def read():
         result = {}
+        seen = set()
         for dev, (key, *nets) in rows(devices, "allowed-ips"):
             decode_key(key)
-            if (dev in result or key in result.values() or key == public
-                    or set(nets) != {f"{net[devices.index(dev) + 2]}/32", f"{lan}/32"}):
+            required = {f"{net[devices.index(dev) + 2]}/32", f"{lan}/32"}
+            more = set(nets) - required
+            if (dev in result or key in seen or key == public or not required.issubset(nets)
+                    or len(more) > 1 or any(not item.endswith("/32") for item in more)):
                 raise RuntimeError("Unexpected peer or address")
-            result[dev] = key
+            seen.add(key)
+            result[dev] = (key, private_host(more.pop()[:-3]) if more else "")
         return result
 
     def apply(dev, before, after):
         args = []
-        if before:
-            args.extend(("peer", before, "remove"))
+        if before and (not after or before[0] != after[0]):
+            args.extend(("peer", before[0], "remove"))
         if after:
+            key, address = after
             vpn = net[devices.index(dev) + 2]
-            args.extend(("peer", after, "allowed-ips", f"{vpn}/32,{lan}/32"))
+            allowed = f"{vpn}/32,{lan}/32" + (f",{address}/32" if address else "")
+            args.extend(("peer", key, "allowed-ips", allowed))
         run("wg", "set", dev, *args)
 
     old = read()
@@ -229,12 +256,12 @@ def isolated_sync(net, port, request, public, devices, lan):
         if changed and read() != desired:
             raise RuntimeError("Peer update failed")
         stats = {key: [int(stamp)] for dev, (key, stamp) in rows(devices, "latest-handshakes")
-                 if desired.get(dev) == key}
+                 if desired.get(dev, (None,))[0] == key}
         for dev, (key, rx, tx) in rows(devices, "transfer"):
-            if desired.get(dev) != key:
+            if desired.get(dev, (None,))[0] != key:
                 raise RuntimeError()
             stats[key].extend((int(rx), int(tx)))
-        if set(stats) != set(desired.values()) or any(len(row) != 3 for row in stats.values()):
+        if set(stats) != set(peers) or any(len(row) != 3 for row in stats.values()):
             raise RuntimeError("Incomplete statistics")
         return {"public": public, "stats": stats}
     except Exception:
@@ -280,7 +307,7 @@ if __name__ == "__main__":
         try:
             main("sync")
         except Exception:
-            print('{"error":"sync failed"}')
+            print('{"error":"hub sync failed"}')
             sys.exit(1)
     else:
         main(sys.argv[1])

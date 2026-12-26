@@ -3,7 +3,7 @@
 {% block content %}
 <div class="narrow">
   <a class="back-link" href="{% url 'clients' %}">← Клиенты</a>
-  <section class="card" data-deleting="{{ router.pk }}">
+  <section class="card" data-deleting="{{ router.pk }}"{% if peer.firewall_checked_at %} data-paused{% endif %}>
     <h1>Удаляем клиента «{{ router.name }}»</h1>
     <p>Доступ к приложениям закрыт. После отзыва правил панель {% if peer.profile_cleanup == "requested" %}проверит профиль на Keenetic и {% endif %}удалит ключ WireGuard с сервера и оставшиеся данные клиента.</p>
     <p role="status">{{ peer.firewall_message }}</p>
