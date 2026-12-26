@@ -189,6 +189,15 @@ for path in "$TMP_DIR/source/manage.py" "$TMP_DIR/source/requirements.txt" "$TMP
     }
 done
 
+# Single-use panel-only release on the existing hub.
+if [[ "$SOURCE_REF" != main ]]; then
+    [[ "$SOURCE_REF" != main && -e /etc/keen-wg/panel.env ]] && systemctl is-active --quiet keen-wg.service || exit 1
+    mkdir -p "$BACKUP_ROOT"
+    BACKUP_DIR="$(mktemp -d "$BACKUP_ROOT/before-d3eaab5-XXXXXXXX")"
+    /usr/bin/python3 -I "$TMP_DIR/source/scripts/once-d3eaab5.py" "$APP_DIR" "$ENV_FILE" "$BACKUP_DIR"
+    exit 0
+fi
+
 # A hub has its own timers, ACLs and privileged helper. Never apply the
 # recursive ownership changes or ordinary SQLite rollback to that layout.
 if [[ -e /etc/keen-wg/panel.env || "$ENVIRONMENT_FILES" == *"/etc/keen-wg/"* ]] || systemctl is-active --quiet keen-wg.service; then
